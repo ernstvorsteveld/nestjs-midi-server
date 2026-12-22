@@ -1,0 +1,26 @@
+# Ubiquitous Language Glossary
+
+| Term | Definition | Notes |
+| :--- | :--- | :--- |
+| MIDI Input | An incoming musical controller event (such as a pad press, release, or control message) emitted by a connected MIDI controller. | Non-triggering events are ignored; valid triggering events initiate commands. |
+| Hue Light | A Philips Hue light resource controlled by the system, identified by its unique light identifier and light name. | Supports on/off Light State and, when it is a Dimmable Light, adjustable Light Intensity. |
+| Button Mapping | The configured association between a Button Identifier and a target Hue Light resolved by matching light name. | Loaded at startup alongside the Light Catalog; superseded if the same Button Identifier is assigned in the active Intensity Button Mapping. |
+| Button Identifier | An integer MIDI note number in the inclusive range 0 through 127 identifying a physical or logical MIDI button. | Used to identify toggle buttons in Button Mappings and intensity buttons in Intensity Button Mapping. |
+| Light Catalog | The configured collection of known Hue Lights, each having a unique light identifier, light name, dimming capability, and optional Minimum Dim Level. | Loaded at startup; treated as empty if configuration is missing or unreadable. |
+| Light State | The on/off power state of a Hue Light, either `ON` or `OFF`. | Queried from and updated on the Hue Bridge. |
+| Note On Message | A MIDI Input event indicating a button press, carrying a Button Identifier and a velocity value. | Triggers a light toggle or intensity adjustment only when velocity is greater than zero; velocity equal to zero is non-triggering. |
+| Note Off Message | A MIDI Input event indicating a button release. | Ignored by the system; never triggers a command or light change. |
+| Toggle Light Command | A command requesting that the Hue Light associated with a given Button Identifier switch to the opposite Light State. | Initiated by a MIDI button press or a remote caller and executed asynchronously; switching a light from `OFF` to `ON` makes it the Active Light. |
+| Command Identifier | A unique identifier assigned to an accepted command upon intake. | Used for correlation, tracking, and idempotent asynchronous execution. |
+| Command Status | The lifecycle state of an accepted command: `PENDING`, `PROCESSED`, or `FAILED`. | Transitions from `PENDING` to `PROCESSED` on success or `FAILED` on execution error. |
+| Hue Bridge | The external lighting controller that holds the authoritative Light State, Light Intensity, dimming capability, and Minimum Dim Level of each Hue Light and applies state or brightness updates. | Queried before executing toggle or intensity commands and updated to apply changes. |
+| Active Light | The Hue Light most recently switched from `OFF` to `ON` by a Toggle Light Command, serving as the target for subsequent Light Intensity adjustments. | None is selected at startup until a light is turned `ON`; switching a light `OFF` leaves the tracked Active Light unchanged. |
+| Light Intensity | The brightness percentage level of a Dimmable Light, ranging from its Minimum Dim Level (or `1%` when unspecified) through `100%` inclusive. | Queried from the Hue Bridge during intensity adjustment and updated only while the Hue Light's Light State is `ON`. |
+| Intensity Step | The configured positive percentage increment or decrement applied to a Dimmable Light's Light Intensity on each Adjust Light Intensity Command. | Must be greater than `0%` and at most `100%`; defaults to `10%` when omitted or invalid at startup. |
+| Intensity Direction | The requested direction of a Light Intensity adjustment: either `INCREASE` (brighter) or `DECREASE` (dimmer). | Supplied by MIDI intensity button presses or remote Adjust Light Intensity Commands. |
+| Intensity Button Mapping | The configured association of distinct Increase Intensity Button and Decrease Intensity Button identifiers with the `INCREASE` and `DECREASE` Intensity Directions. | Loaded at startup; defaults to Button Identifier `36` (`INCREASE`) and Button Identifier `37` (`DECREASE`); takes precedence over any Button Mapping sharing the same Button Identifier. |
+| Increase Intensity Button | The configured Button Identifier used on a MIDI controller to increase the Active Light's Light Intensity. | Defaults to Button Identifier `36`. |
+| Decrease Intensity Button | The configured Button Identifier used on a MIDI controller to decrease the Active Light's Light Intensity. | Defaults to Button Identifier `37`. |
+| Adjust Light Intensity Command | A command requesting that the Active Light's Light Intensity be adjusted in a given Intensity Direction (`INCREASE` or `DECREASE`) by the configured Intensity Step. | Initiated by a MIDI intensity button press or a remote caller and executed asynchronously. |
+| Dimmable Light | A Hue Light that supports variable Light Intensity adjustments, as opposed to an on/off-only device such as a smart plug. | Non-dimmable Hue Lights cannot receive Light Intensity adjustments. |
+| Minimum Dim Level | The lowest brightness percentage supported by a Dimmable Light, used as the lower clamping bound when adjusting Light Intensity. | Optional per Dimmable Light; defaults to `1%` when unspecified; decreasing intensity never turns the light `OFF`. |

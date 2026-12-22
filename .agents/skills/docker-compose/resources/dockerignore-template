@@ -1,0 +1,15 @@
+# Version control
+.git/
+.gitignore
+
+# Agent & spec files
+.agents/
+.kiro/
+
+# IDE & OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Add stack-specific build, cache, and dependency directories below

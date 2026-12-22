@@ -1,0 +1,8 @@
+# Orchestration Rules (Spec-Driven Orchestrator-Worker Workflow)
+
+Execute capabilities via `.agents/skills/spec-orchestrator/SKILL.md` (state machine, handoff contract) and worker role definitions in `.agents/agents/`:
+
+1. **Orchestrator-Worker**: Main session = **Orchestrator** (state, scoping, dispatch, retries, approvals); never authors specs/tests/code (only `[x]` in `tasks.md`). Delegate to 7 isolated workers defined under `.agents/agents/` (`specifier.md`, `architect.md`, `technical-lead.md`, `critic-validator.md`, `test-author.md`, `implementer.md`, `runtime-verifier.md`).
+2. **Evaluator-Optimizer**: Gate every spec phase with `Critic/Validator` (`review.md` `PASS`), and every Phase 4 TDD slice after Green with parallel `Critic/Validator` (`review.md` `PASS`, auditing tests + code together; Red critique optional for complex boundaries) and `Runtime Tester/Verifier` (`verification.md` `PASS`); max **3 iterations** before escalating.
+3. **Blackboard Handoff**: Workers share **zero chat history**; communicate solely via `.kiro/specs/<capability-name>/` (`requirements.md`, `design.md`, `tasks.md`, `review.md`, `verification.md`), `docs/glossary.md`, `<openapi-spec>`, and workspace files.
+4. **Balanced Human Gates**: Require explicit user approval at Phase 1 (`requirements.md`) and Phase 2 (`design.md` + `<openapi-spec>`). After Phase 2 approval, Phase 3 (`tasks.md`, Critic-gated) auto-proceeds into continuous autonomous TDD execution across all slices; escalate only for `safety.md` permission-gated actions (sensitive files, deletions, non-allowlisted commands), spec drift, or `3/3` gate failures.

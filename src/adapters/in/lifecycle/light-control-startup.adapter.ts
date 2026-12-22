@@ -1,0 +1,54 @@
+import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import {
+  LOAD_LIGHT_CONTROL_CONFIGURATION_USE_CASE,
+  type LoadLightControlConfigurationUseCase,
+} from '../../../ports/in/load-light-control-configuration.use-case';
+import {
+  REPLAY_PENDING_ADJUST_LIGHT_INTENSITY_COMMANDS_USE_CASE,
+  type ReplayPendingAdjustLightIntensityCommandsUseCase,
+} from '../../../ports/in/replay-pending-adjust-light-intensity-commands.use-case';
+import {
+  REPLAY_PENDING_TOGGLE_LIGHT_COMMANDS_USE_CASE,
+  type ReplayPendingToggleLightCommandsUseCase,
+} from '../../../ports/in/replay-pending-toggle-light-commands.use-case';
+
+/**
+ * Driving lifecycle adapter loading Light Control configuration strictly before replaying
+ * persisted PENDING Toggle Light Commands and Adjust Light Intensity Commands during NestJS module initialization.
+ */
+@Injectable()
+export class LightControlStartupAdapter implements OnModuleInit {
+  private readonly logger = new Logger(LightControlStartupAdapter.name);
+
+  public constructor(
+    @Inject(LOAD_LIGHT_CONTROL_CONFIGURATION_USE_CASE)
+    private readonly loadLightControlConfigurationUseCase: LoadLightControlConfigurationUseCase,
+    @Inject(REPLAY_PENDING_TOGGLE_LIGHT_COMMANDS_USE_CASE)
+    private readonly replayPendingToggleLightCommandsUseCase: ReplayPendingToggleLightCommandsUseCase,
+    @Inject(REPLAY_PENDING_ADJUST_LIGHT_INTENSITY_COMMANDS_USE_CASE)
+    private readonly replayPendingAdjustLightIntensityCommandsUseCase: ReplayPendingAdjustLightIntensityCommandsUseCase,
+  ) {}
+
+  public async onModuleInit(): Promise<void> {
+    const loaded = await this.loadLightControlConfigurationUseCase.execute();
+    this.logger.log(
+      `Loaded ${loaded.lights.length} Hue Light(s) and ${loaded.mappings.length} active Button Mapping(s).`,
+    );
+
+    const replayedToggle =
+      await this.replayPendingToggleLightCommandsUseCase.execute();
+    if (replayedToggle.replayedCommandIds.length > 0) {
+      this.logger.log(
+        `Replayed ${replayedToggle.replayedCommandIds.length} pending Toggle Light Command(s).`,
+      );
+    }
+
+    const replayedIntensity =
+      await this.replayPendingAdjustLightIntensityCommandsUseCase.execute();
+    if (replayedIntensity.replayedCommandIds.length > 0) {
+      this.logger.log(
+        `Replayed ${replayedIntensity.replayedCommandIds.length} pending Adjust Light Intensity Command(s).`,
+      );
+    }
+  }
+}

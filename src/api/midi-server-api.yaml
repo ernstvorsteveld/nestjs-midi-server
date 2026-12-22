@@ -1,0 +1,284 @@
+openapi: 3.0.3
+info:
+  title: NestJS MIDI Server API
+  version: 1.1.0
+  description: >-
+    Contract-first REST API for the Light Control capability, enabling remote
+    callers to submit asynchronous Toggle Light Commands for mapped MIDI Button
+    Identifiers and asynchronous Adjust Light Intensity Commands for the
+    currently selected dimmable Active Light.
+servers:
+  - url: http://localhost:3000
+    description: Local development server
+  - url: http://localhost:3010
+    description: Docker Compose mapped server
+tags:
+  - name: Light Control
+    description: >-
+      Asynchronous Philips Hue Light on/off toggle and Active Light intensity
+      adjustment operations.
+
+paths:
+  /midi/flip:
+    post:
+      tags:
+        - Light Control
+      summary: Submit a Toggle Light Command
+      description: >-
+        Validates the Button Identifier and active Button Mapping (excluding
+        Button Identifiers superseded by the active Intensity Button Mapping),
+        records a Toggle Light Command with Command Status PENDING, schedules
+        asynchronous light toggling against the Hue Bridge, and returns 202
+        Accepted with correlation metadata.
+      operationId: submitToggleLightCommand
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ToggleLightRequestPayload'
+            examples:
+              mappedButton:
+                summary: Toggle the Hue Light mapped to button 64
+                value:
+                  buttonId: 64
+      responses:
+        '202':
+          description: >-
+            Toggle Light Command accepted and recorded with Command Status
+            PENDING for asynchronous execution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandAcceptedResponsePayload'
+              examples:
+                accepted:
+                  summary: Accepted Toggle Light Command
+                  value:
+                    commandId: 8c6d1b7a-9c83-4c4b-9e6a-5a9f2d8b41e0
+                    timestamp: '2026-01-15T10:30:00.000Z'
+        '400':
+          description: >-
+            Invalid request payload or invalid Button Identifier (missing,
+            blank, non-integer, or outside 0 through 127 inclusive).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponsePayload'
+              examples:
+                invalidButtonId:
+                  summary: Out-of-range or non-integer Button Identifier
+                  value:
+                    errors:
+                      - errorCode: INVALID_BUTTON_IDENTIFIER
+                        timestamp: '2026-01-15T10:30:00.000Z'
+                        errorDescription: Button Identifier must be an integer between 0 and 127 inclusive.
+        '404':
+          description: >-
+            Valid Button Identifier has no active Button Mapping in the loaded
+            Light Catalog (including when superseded by an active Intensity
+            Button Mapping).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponsePayload'
+              examples:
+                unmappedButton:
+                  summary: No active Button Mapping for Button Identifier
+                  value:
+                    errors:
+                      - errorCode: BUTTON_MAPPING_NOT_FOUND
+                        timestamp: '2026-01-15T10:30:00.000Z'
+                        errorDescription: No active Button Mapping found for Button Identifier 99.
+        '500':
+          description: Unexpected internal server error during command intake.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponsePayload'
+              examples:
+                internalError:
+                  summary: Unexpected server error
+                  value:
+                    errors:
+                      - errorCode: INTERNAL_SERVER_ERROR
+                        timestamp: '2026-01-15T10:30:00.000Z'
+                        errorDescription: An unexpected internal error occurred.
+
+  /midi/intensity:
+    post:
+      tags:
+        - Light Control
+      summary: Submit an Adjust Light Intensity Command
+      description: >-
+        Validates the requested Intensity Direction and confirms that a
+        Dimmable Active Light is currently selected, records an Adjust Light
+        Intensity Command targeting that Active Light with Command Status
+        PENDING, schedules asynchronous intensity adjustment against the Hue
+        Bridge, and returns 202 Accepted with correlation metadata.
+      operationId: submitAdjustLightIntensityCommand
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdjustLightIntensityRequestPayload'
+            examples:
+              increaseIntensity:
+                summary: Increase the Active Light's Light Intensity
+                value:
+                  direction: INCREASE
+              decreaseIntensity:
+                summary: Decrease the Active Light's Light Intensity
+                value:
+                  direction: DECREASE
+      responses:
+        '202':
+          description: >-
+            Adjust Light Intensity Command accepted and recorded with Command
+            Status PENDING targeting the current Active Light for asynchronous
+            execution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandAcceptedResponsePayload'
+              examples:
+                accepted:
+                  summary: Accepted Adjust Light Intensity Command
+                  value:
+                    commandId: 3d2f8e1c-7b41-4e92-a3d5-9f0a6c1e2b84
+                    timestamp: '2026-01-15T10:31:00.000Z'
+        '400':
+          description: >-
+            Invalid request payload or invalid Intensity Direction (missing,
+            blank, non-string, or unsupported direction).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponsePayload'
+              examples:
+                invalidDirection:
+                  summary: Unsupported Intensity Direction
+                  value:
+                    errors:
+                      - errorCode: INVALID_INTENSITY_DIRECTION
+                        timestamp: '2026-01-15T10:31:00.000Z'
+                        errorDescription: Intensity Direction must be either INCREASE or DECREASE.
+                invalidPayload:
+                  summary: Malformed or unexpected request payload property
+                  value:
+                    errors:
+                      - errorCode: INVALID_REQUEST_PAYLOAD
+                        timestamp: '2026-01-15T10:31:00.000Z'
+                        errorDescription: 'Unknown request payload property(ies): extra.'
+        '409':
+          description: >-
+            Intensity adjustment cannot be accepted because no Active Light is
+            currently selected or the currently selected Active Light is not a
+            Dimmable Light.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponsePayload'
+              examples:
+                noActiveLight:
+                  summary: No Active Light currently selected
+                  value:
+                    errors:
+                      - errorCode: NO_ACTIVE_LIGHT_SELECTED
+                        timestamp: '2026-01-15T10:31:00.000Z'
+                        errorDescription: No Active Light is currently selected for intensity adjustment.
+                lightNotDimmable:
+                  summary: Active Light is not a Dimmable Light
+                  value:
+                    errors:
+                      - errorCode: LIGHT_NOT_DIMMABLE
+                        timestamp: '2026-01-15T10:31:00.000Z'
+                        errorDescription: Active Light is not a Dimmable Light and does not support intensity adjustment.
+        '500':
+          description: Unexpected internal server error during command intake.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponsePayload'
+              examples:
+                internalError:
+                  summary: Unexpected server error
+                  value:
+                    errors:
+                      - errorCode: INTERNAL_SERVER_ERROR
+                        timestamp: '2026-01-15T10:31:00.000Z'
+                        errorDescription: An unexpected internal error occurred.
+
+components:
+  schemas:
+    ToggleLightRequestPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - buttonId
+      properties:
+        buttonId:
+          type: integer
+          minimum: 0
+          maximum: 127
+          description: MIDI Button Identifier (integer 0 through 127 inclusive).
+          example: 64
+
+    AdjustLightIntensityRequestPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - direction
+      properties:
+        direction:
+          type: string
+          enum:
+            - INCREASE
+            - DECREASE
+          description: Requested Light Intensity adjustment direction (INCREASE or DECREASE).
+          example: INCREASE
+
+    CommandAcceptedResponsePayload:
+      type: object
+      required:
+        - commandId
+        - timestamp
+      properties:
+        commandId:
+          type: string
+          format: uuid
+          description: Unique Command Identifier assigned upon command intake for correlation and tracking.
+        timestamp:
+          type: string
+          format: date-time
+          description: ISO 8601 UTC timestamp when the command was persisted with Command Status PENDING.
+
+    ErrorDetail:
+      type: object
+      required:
+        - errorCode
+        - timestamp
+        - errorDescription
+      properties:
+        errorCode:
+          type: string
+          description: Machine-readable error code.
+        timestamp:
+          type: string
+          format: date-time
+          description: ISO 8601 UTC timestamp when the error occurred.
+        errorDescription:
+          type: string
+          description: Human-readable explanation of the error.
+
+    ErrorResponsePayload:
+      type: object
+      required:
+        - errors
+      properties:
+        errors:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ErrorDetail'

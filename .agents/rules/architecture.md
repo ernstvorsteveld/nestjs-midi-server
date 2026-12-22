@@ -1,0 +1,22 @@
+# Architecture & Hexagonal Rules
+
+4 layers: `domain/` (`model`, `services`), `application/`, `ports/` (`in`, `out`), `adapters/` (`in`, `out`).
+
+## Layers
+
+- `domain.model`: Entities, Aggregate Roots, VOs, Domain Events, Exceptions.
+- `domain.services`: Pure stateless Domain Services (zero I/O).
+- `ports.in` / `ports.out`: Driving interfaces + commands/queries/results; driven SPIs/repositories. Every collection/list/search query (excluding single-ID lookup) takes `pageNumber` (0-based, default `0`), `pageSize` (`1`–`100`, default `20`), and deterministic sort.
+- `application`: Orchestration only; strict 1-to-1 per `ports.in` interface (never combine) + dedicated async command/event handlers (no `ports.in`).
+- `adapters.in` / `adapters.out`: Driving adapters (`rest`, CLI, consumers) calling `ports.in`; driven adapters (DB, async event bus, external clients) implementing `ports.out`.
+
+## Cycle-Free Dependencies (Architecture-Test Enforced)
+
+1. `domain.model` -> `domain.model` + stdlib (no I/O or 3rd-party libs).
+2. `domain.services` -> `domain.model`, `domain.services` + stdlib (no I/O or 3rd-party libs).
+3. `ports.in`, `ports.out` -> `domain.model` + stdlib (mutually independent; no `domain.services`/`application`/`adapters`/frameworks).
+4. `application` -> `domain.model`, `domain.services`, `ports.in`, `ports.out` + stdlib (no `adapters`/frameworks).
+5. `adapters.in` -> `ports.in` (+ exposed `domain.model`, generated REST types); never `adapters.out`, `ports.out`, or concrete `application`.
+6. `adapters.out` -> `ports.out`, `domain.model`; never `adapters.in`, `ports.in`, or `application`.
+
+*(Wire concrete adapters/services and async event bus callbacks at the composition root or an `adapters.in` consumer.)*
