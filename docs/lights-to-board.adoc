@@ -33,6 +33,8 @@ a| 98
 
 Klein lampje
 a| 99
+
+Lampjeskabel
 a| 60
 
 Bolletje keuken
