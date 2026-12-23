@@ -17,6 +17,7 @@ import type { ClockPort } from '../ports/out/clock.port';
 import type { CommandIdGeneratorPort } from '../ports/out/command-id-generator.port';
 import type { DomainEventPublisher } from '../ports/out/domain-event-publisher.port';
 import type { LightCatalogRepository } from '../ports/out/light-catalog.repository';
+import type { MidiSelfEchoRegistry } from '../ports/out/midi-self-echo-registry.port';
 import type { ToggleLightCommandRepository } from '../ports/out/toggle-light-command.repository';
 
 /**
@@ -34,6 +35,7 @@ export class ReceiveMidiInputService implements ReceiveMidiInputUseCase {
     private readonly domainEventPublisher: DomainEventPublisher,
     private readonly clockPort: ClockPort,
     private readonly commandIdGeneratorPort: CommandIdGeneratorPort,
+    private readonly midiSelfEchoRegistry: MidiSelfEchoRegistry,
   ) {}
 
   public async execute(input: MidiInput): Promise<MidiInputHandlingResult> {
@@ -41,6 +43,23 @@ export class ReceiveMidiInputService implements ReceiveMidiInputUseCase {
       this.midiInputTriggerPolicy.resolveTriggeringButtonId(input);
     if (triggeringButtonId === undefined) {
       return { outcome: 'IGNORED_NON_TRIGGERING' };
+    }
+
+    if (
+      input.kind === 'NOTE_ON' &&
+      (await this.midiSelfEchoRegistry.isSuppressedEcho(
+        triggeringButtonId,
+        input.velocity,
+        this.clockPort.now(),
+      ))
+    ) {
+      console.info(
+        `[ReceiveMidiInputService] Suppressed self-generated MIDI echo for buttonId=${triggeringButtonId.value}, velocity=${input.velocity.value}`,
+      );
+      return {
+        outcome: 'IGNORED_SELF_ECHO',
+        buttonId: triggeringButtonId,
+      };
     }
 
     const catalog = await this.lightCatalogRepository.get();

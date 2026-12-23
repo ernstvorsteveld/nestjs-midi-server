@@ -1,16 +1,21 @@
-import { Module } from '@nestjs/common';
+import { Module, type OnModuleDestroy } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER } from '@nestjs/core';
 import { LightControlStartupAdapter } from './adapters/in/lifecycle/light-control-startup.adapter';
+import { MidiPanelFeedbackStartupAdapter } from './adapters/in/lifecycle/midi-panel-feedback-startup.adapter';
 import { MidiHardwareInputAdapter } from './adapters/in/midi/midi-hardware-input.adapter';
 import { MidiMessageDecoder } from './adapters/in/midi/midi-message.decoder';
 import { LightControlRestController } from './adapters/in/rest/light-control.controller';
 import { RestExceptionFilter } from './adapters/in/rest/rest-exception.filter';
 import { InProcessAsyncEventBusAdapter } from './adapters/out/events/in-process-async-event-bus.adapter';
 import { HueBridgeHttpAdapter } from './adapters/out/hue/hue-bridge-http.adapter';
+import { MidiHardwareOutputAdapter } from './adapters/out/midi/midi-hardware-output.adapter';
 import { EnvIntensityControlConfigAdapter } from './adapters/out/persistence/env-intensity-control-config.adapter';
+import { EnvPanelLedConfigAdapter } from './adapters/out/persistence/env-panel-led-config.adapter';
 import { InMemoryActiveLightRepository } from './adapters/out/persistence/in-memory-active-light.repository';
 import { InMemoryLightCatalogRepository } from './adapters/out/persistence/in-memory-light-catalog.repository';
+import { InMemoryMidiSelfEchoRegistry } from './adapters/out/persistence/in-memory-midi-self-echo-registry';
+import { InMemoryPanelLedConfigurationRepository } from './adapters/out/persistence/in-memory-panel-led-configuration.repository';
 import { JsonButtonMappingConfigAdapter } from './adapters/out/persistence/json-button-mapping-config.adapter';
 import { JsonFileAdjustLightIntensityCommandRepository } from './adapters/out/persistence/json-file-adjust-light-intensity-command.repository';
 import { JsonFileToggleLightCommandRepository } from './adapters/out/persistence/json-file-toggle-light-command.repository';
@@ -19,11 +24,13 @@ import { SystemClockAdapter } from './adapters/out/system/system-clock.adapter';
 import { UuidCommandIdGeneratorAdapter } from './adapters/out/system/uuid-command-id-generator.adapter';
 import { AdjustLightIntensityCommandAsyncHandler } from './application/adjust-light-intensity-command.async-handler';
 import { LoadLightControlConfigurationService } from './application/load-light-control-configuration.service';
+import { LoadPanelLedConfigurationService } from './application/load-panel-led-configuration.service';
 import { ReceiveMidiInputService } from './application/receive-midi-input.service';
 import { ReplayPendingAdjustLightIntensityCommandsService } from './application/replay-pending-adjust-light-intensity-commands.service';
 import { ReplayPendingToggleLightCommandsService } from './application/replay-pending-toggle-light-commands.service';
 import { SubmitAdjustLightIntensityCommandService } from './application/submit-adjust-light-intensity-command.service';
 import { SubmitToggleLightCommandService } from './application/submit-toggle-light-command.service';
+import { SyncMidiPanelIndicatorAsyncHandler } from './application/sync-midi-panel-indicator.async-handler';
 import { ToggleLightCommandAsyncHandler } from './application/toggle-light-command.async-handler';
 import { ButtonMappingResolver } from './domain/services/button-mapping-resolver.service';
 import { MidiInputTriggerPolicy } from './domain/services/midi-input-trigger.policy';
@@ -31,6 +38,10 @@ import {
   LOAD_LIGHT_CONTROL_CONFIGURATION_USE_CASE,
   type LoadLightControlConfigurationUseCase,
 } from './ports/in/load-light-control-configuration.use-case';
+import {
+  LOAD_PANEL_LED_CONFIGURATION_USE_CASE,
+  type LoadPanelLedConfigurationUseCase,
+} from './ports/in/load-panel-led-configuration.use-case';
 import {
   RECEIVE_MIDI_INPUT_USE_CASE,
   type ReceiveMidiInputUseCase,
@@ -61,6 +72,13 @@ import type { HueBridgePort } from './ports/out/hue-bridge.port';
 import type { IntensityControlConfigurationPort } from './ports/out/intensity-control-configuration.port';
 import type { LightCatalogConfigurationPort } from './ports/out/light-catalog-configuration.port';
 import type { LightCatalogRepository } from './ports/out/light-catalog.repository';
+import type { MidiOutputPort } from './ports/out/midi-output.port';
+import {
+  MIDI_SELF_ECHO_REGISTRY,
+  type MidiSelfEchoRegistry,
+} from './ports/out/midi-self-echo-registry.port';
+import type { PanelLedConfigurationPort } from './ports/out/panel-led-configuration.port';
+import type { PanelLedConfigurationRepository } from './ports/out/panel-led-configuration.repository';
 import type { ToggleLightCommandRepository } from './ports/out/toggle-light-command.repository';
 
 const DEFAULT_LIGHT_CATALOG_FILE_PATH = '.device_info/device-info.json';
@@ -79,8 +97,12 @@ const BUTTON_MAPPING_CONFIGURATION_PORT = Symbol(
 const INTENSITY_CONTROL_CONFIGURATION_PORT = Symbol(
   'INTENSITY_CONTROL_CONFIGURATION_PORT',
 );
+const PANEL_LED_CONFIGURATION_PORT = Symbol('PANEL_LED_CONFIGURATION_PORT');
 const LIGHT_CATALOG_REPOSITORY = Symbol('LIGHT_CATALOG_REPOSITORY');
 const ACTIVE_LIGHT_REPOSITORY = Symbol('ACTIVE_LIGHT_REPOSITORY');
+const PANEL_LED_CONFIGURATION_REPOSITORY = Symbol(
+  'PANEL_LED_CONFIGURATION_REPOSITORY',
+);
 const TOGGLE_LIGHT_COMMAND_REPOSITORY = Symbol(
   'TOGGLE_LIGHT_COMMAND_REPOSITORY',
 );
@@ -88,6 +110,9 @@ const ADJUST_LIGHT_INTENSITY_COMMAND_REPOSITORY = Symbol(
   'ADJUST_LIGHT_INTENSITY_COMMAND_REPOSITORY',
 );
 const HUE_BRIDGE_PORT = Symbol('HUE_BRIDGE_PORT');
+const MIDI_HARDWARE_OUTPUT_ADAPTER = Symbol('MIDI_HARDWARE_OUTPUT_ADAPTER');
+const MIDI_OUTPUT_PORT = Symbol('MIDI_OUTPUT_PORT');
+const MIDI_OUTPUT_LIFECYCLE = Symbol('MIDI_OUTPUT_LIFECYCLE');
 const CLOCK_PORT = Symbol('CLOCK_PORT');
 const COMMAND_ID_GENERATOR_PORT = Symbol('COMMAND_ID_GENERATOR_PORT');
 const IN_PROCESS_ASYNC_EVENT_BUS = Symbol('IN_PROCESS_ASYNC_EVENT_BUS');
@@ -99,6 +124,9 @@ const TOGGLE_LIGHT_COMMAND_ASYNC_HANDLER = Symbol(
 );
 const ADJUST_LIGHT_INTENSITY_COMMAND_ASYNC_HANDLER = Symbol(
   'ADJUST_LIGHT_INTENSITY_COMMAND_ASYNC_HANDLER',
+);
+const SYNC_MIDI_PANEL_INDICATOR_ASYNC_HANDLER = Symbol(
+  'SYNC_MIDI_PANEL_INDICATOR_ASYNC_HANDLER',
 );
 
 function resolveEnvString(
@@ -112,6 +140,36 @@ function resolveEnvString(
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : defaultValue;
+}
+
+function resolveOptionalEnvString(
+  configService: ConfigService,
+  key: string,
+): string | undefined {
+  const value = configService.get<string>(key);
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function resolveMidiOutputEnabled(configService: ConfigService): boolean {
+  const rawMidiOutputEnabled = resolveOptionalEnvString(
+    configService,
+    'MIDI_OUTPUT_ENABLED',
+  );
+  if (rawMidiOutputEnabled !== undefined) {
+    return rawMidiOutputEnabled.toLowerCase() !== 'false';
+  }
+  const rawMidiEnabled = resolveOptionalEnvString(
+    configService,
+    'MIDI_ENABLED',
+  );
+  if (rawMidiEnabled !== undefined) {
+    return rawMidiEnabled.toLowerCase() !== 'false';
+  }
+  return true;
 }
 
 function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
@@ -185,6 +243,22 @@ function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
         })),
     },
     {
+      provide: PANEL_LED_CONFIGURATION_PORT,
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService): PanelLedConfigurationPort =>
+        new EnvPanelLedConfigAdapter({
+          readLedOnVelocity: () =>
+            configService.get<string>('MIDI_PANEL_LED_ON_VELOCITY'),
+          readLedOffVelocity: () =>
+            configService.get<string>('MIDI_PANEL_LED_OFF_VELOCITY'),
+          readTargetOutputDeviceFilter: () =>
+            configService.get<string>('MIDI_PANEL_OUTPUT_DEVICE_FILTER') ??
+            configService.get<string>('MIDI_OUTPUT_PORT_NAME_PREFIX'),
+          readSelfEchoSuppressionMs: () =>
+            configService.get<string>('MIDI_PANEL_SELF_ECHO_SUPPRESSION_MS'),
+        }),
+    },
+    {
       provide: LIGHT_CATALOG_REPOSITORY,
       useFactory: (): LightCatalogRepository =>
         new InMemoryLightCatalogRepository(),
@@ -193,6 +267,16 @@ function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
       provide: ACTIVE_LIGHT_REPOSITORY,
       useFactory: (): ActiveLightRepository =>
         new InMemoryActiveLightRepository(),
+    },
+    {
+      provide: PANEL_LED_CONFIGURATION_REPOSITORY,
+      useFactory: (): PanelLedConfigurationRepository =>
+        new InMemoryPanelLedConfigurationRepository(),
+    },
+    {
+      provide: MIDI_SELF_ECHO_REGISTRY,
+      useFactory: (): MidiSelfEchoRegistry =>
+        new InMemoryMidiSelfEchoRegistry(),
     },
     {
       provide: TOGGLE_LIGHT_COMMAND_REPOSITORY,
@@ -233,6 +317,29 @@ function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
           applicationKey:
             configService.get<string>('HUE_APPLICATION_KEY') ?? '',
         }),
+    },
+    {
+      provide: MIDI_HARDWARE_OUTPUT_ADAPTER,
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService): MidiHardwareOutputAdapter =>
+        new MidiHardwareOutputAdapter({
+          midiOutputEnabled: resolveMidiOutputEnabled(configService),
+        }),
+    },
+    {
+      provide: MIDI_OUTPUT_PORT,
+      useExisting: MIDI_HARDWARE_OUTPUT_ADAPTER,
+    },
+    {
+      provide: MIDI_OUTPUT_LIFECYCLE,
+      inject: [MIDI_HARDWARE_OUTPUT_ADAPTER],
+      useFactory: (
+        midiHardwareOutputAdapter: MidiHardwareOutputAdapter,
+      ): OnModuleDestroy => ({
+        onModuleDestroy(): void {
+          midiHardwareOutputAdapter.closePorts();
+        },
+      }),
     },
     {
       provide: CLOCK_PORT,
@@ -326,6 +433,34 @@ function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
       },
     },
     {
+      provide: SYNC_MIDI_PANEL_INDICATOR_ASYNC_HANDLER,
+      inject: [
+        PANEL_LED_CONFIGURATION_REPOSITORY,
+        MIDI_OUTPUT_PORT,
+        MIDI_SELF_ECHO_REGISTRY,
+        CLOCK_PORT,
+        IN_PROCESS_ASYNC_EVENT_BUS,
+      ],
+      useFactory: (
+        panelLedConfigurationRepository: PanelLedConfigurationRepository,
+        midiOutputPort: MidiOutputPort,
+        midiSelfEchoRegistry: MidiSelfEchoRegistry,
+        clockPort: ClockPort,
+        eventBus: InProcessAsyncEventBusAdapter,
+      ): SyncMidiPanelIndicatorAsyncHandler => {
+        const asyncHandler = new SyncMidiPanelIndicatorAsyncHandler(
+          panelLedConfigurationRepository,
+          midiOutputPort,
+          midiSelfEchoRegistry,
+          clockPort,
+        );
+        eventBus.subscribeToLightToggled((event) =>
+          asyncHandler.handle(event),
+        );
+        return asyncHandler;
+      },
+    },
+    {
       provide: LOAD_LIGHT_CONTROL_CONFIGURATION_USE_CASE,
       inject: [
         LIGHT_CATALOG_CONFIGURATION_PORT,
@@ -347,6 +482,24 @@ function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
           intensityControlConfigPort,
           buttonMappingResolver,
           lightCatalogRepository,
+        ),
+    },
+    {
+      provide: LOAD_PANEL_LED_CONFIGURATION_USE_CASE,
+      inject: [
+        PANEL_LED_CONFIGURATION_PORT,
+        PANEL_LED_CONFIGURATION_REPOSITORY,
+        MIDI_OUTPUT_PORT,
+      ],
+      useFactory: (
+        panelLedConfigurationPort: PanelLedConfigurationPort,
+        panelLedConfigurationRepository: PanelLedConfigurationRepository,
+        midiOutputPort: MidiOutputPort,
+      ): LoadPanelLedConfigurationUseCase =>
+        new LoadPanelLedConfigurationService(
+          panelLedConfigurationPort,
+          panelLedConfigurationRepository,
+          midiOutputPort,
         ),
     },
     {
@@ -384,6 +537,7 @@ function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
         DOMAIN_EVENT_PUBLISHER,
         CLOCK_PORT,
         COMMAND_ID_GENERATOR_PORT,
+        MIDI_SELF_ECHO_REGISTRY,
       ],
       useFactory: (
         midiInputTriggerPolicy: MidiInputTriggerPolicy,
@@ -394,6 +548,7 @@ function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
         domainEventPublisher: DomainEventPublisher,
         clockPort: ClockPort,
         commandIdGeneratorPort: CommandIdGeneratorPort,
+        midiSelfEchoRegistry: MidiSelfEchoRegistry,
       ): ReceiveMidiInputUseCase =>
         new ReceiveMidiInputService(
           midiInputTriggerPolicy,
@@ -404,6 +559,7 @@ function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
           domainEventPublisher,
           clockPort,
           commandIdGeneratorPort,
+          midiSelfEchoRegistry,
         ),
     },
     {
@@ -470,6 +626,7 @@ function normalizeHueBridgeBaseUrl(rawHost: string | undefined): string {
         ),
     },
     LightControlStartupAdapter,
+    MidiPanelFeedbackStartupAdapter,
     {
       provide: MidiMessageDecoder,
       useFactory: (): MidiMessageDecoder => new MidiMessageDecoder(),

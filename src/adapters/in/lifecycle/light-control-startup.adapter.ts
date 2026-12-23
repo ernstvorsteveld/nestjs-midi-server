@@ -1,4 +1,10 @@
-import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  type OnApplicationBootstrap,
+  type OnModuleInit,
+} from '@nestjs/common';
 import {
   LOAD_LIGHT_CONTROL_CONFIGURATION_USE_CASE,
   type LoadLightControlConfigurationUseCase,
@@ -13,11 +19,14 @@ import {
 } from '../../../ports/in/replay-pending-toggle-light-commands.use-case';
 
 /**
- * Driving lifecycle adapter loading Light Control configuration strictly before replaying
- * persisted PENDING Toggle Light Commands and Adjust Light Intensity Commands during NestJS module initialization.
+ * Driving lifecycle adapter loading Light Control configuration during NestJS module initialization
+ * and replaying persisted PENDING Toggle Light Commands and Adjust Light Intensity Commands once
+ * application bootstrap begins.
  */
 @Injectable()
-export class LightControlStartupAdapter implements OnModuleInit {
+export class LightControlStartupAdapter
+  implements OnModuleInit, OnApplicationBootstrap
+{
   private readonly logger = new Logger(LightControlStartupAdapter.name);
 
   public constructor(
@@ -34,7 +43,9 @@ export class LightControlStartupAdapter implements OnModuleInit {
     this.logger.log(
       `Loaded ${loaded.lights.length} Hue Light(s) and ${loaded.mappings.length} active Button Mapping(s).`,
     );
+  }
 
+  public async onApplicationBootstrap(): Promise<void> {
     const replayedToggle =
       await this.replayPendingToggleLightCommandsUseCase.execute();
     if (replayedToggle.replayedCommandIds.length > 0) {

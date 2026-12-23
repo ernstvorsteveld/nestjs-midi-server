@@ -86,6 +86,10 @@ const FORBIDDEN_DOMAIN_BEHAVIOR_METHODS: ReadonlySet<string> = new Set([
   'findLightById',
   'containsButtonId',
   'findDirectionByButtonId',
+  'resolveVelocityForLightState',
+  'isEnabled',
+  'computeExpiration',
+  'matchesDeviceName',
 ]);
 
 const ARCHITECTURAL_LAYERS: ReadonlySet<Layer> = new Set<Layer>([
