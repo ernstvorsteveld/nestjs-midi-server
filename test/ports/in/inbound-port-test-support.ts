@@ -3,9 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { InProcessAsyncEventBusAdapter } from '../../../src/adapters/out/events/in-process-async-event-bus.adapter';
 import { HueBridgeHttpAdapter } from '../../../src/adapters/out/hue/hue-bridge-http.adapter';
+import { MidiHardwareOutputAdapter } from '../../../src/adapters/out/midi/midi-hardware-output.adapter';
 import { EnvIntensityControlConfigAdapter } from '../../../src/adapters/out/persistence/env-intensity-control-config.adapter';
+import { EnvPanelLedConfigAdapter } from '../../../src/adapters/out/persistence/env-panel-led-config.adapter';
 import { InMemoryActiveLightRepository } from '../../../src/adapters/out/persistence/in-memory-active-light.repository';
 import { InMemoryLightCatalogRepository } from '../../../src/adapters/out/persistence/in-memory-light-catalog.repository';
+import { InMemoryMidiSelfEchoRegistry } from '../../../src/adapters/out/persistence/in-memory-midi-self-echo-registry';
+import { InMemoryPanelLedConfigurationRepository } from '../../../src/adapters/out/persistence/in-memory-panel-led-configuration.repository';
 import { JsonButtonMappingConfigAdapter } from '../../../src/adapters/out/persistence/json-button-mapping-config.adapter';
 import { JsonFileAdjustLightIntensityCommandRepository } from '../../../src/adapters/out/persistence/json-file-adjust-light-intensity-command.repository';
 import { JsonFileToggleLightCommandRepository } from '../../../src/adapters/out/persistence/json-file-toggle-light-command.repository';
@@ -14,20 +18,27 @@ import { SystemClockAdapter } from '../../../src/adapters/out/system/system-cloc
 import { UuidCommandIdGeneratorAdapter } from '../../../src/adapters/out/system/uuid-command-id-generator.adapter';
 import { AdjustLightIntensityCommandAsyncHandler } from '../../../src/application/adjust-light-intensity-command.async-handler';
 import { LoadLightControlConfigurationService } from '../../../src/application/load-light-control-configuration.service';
+import { LoadPanelLedConfigurationService } from '../../../src/application/load-panel-led-configuration.service';
 import { ReceiveMidiInputService } from '../../../src/application/receive-midi-input.service';
 import { ReplayPendingAdjustLightIntensityCommandsService } from '../../../src/application/replay-pending-adjust-light-intensity-commands.service';
 import { ReplayPendingToggleLightCommandsService } from '../../../src/application/replay-pending-toggle-light-commands.service';
 import { SubmitAdjustLightIntensityCommandService } from '../../../src/application/submit-adjust-light-intensity-command.service';
 import { SubmitToggleLightCommandService } from '../../../src/application/submit-toggle-light-command.service';
+import { SyncMidiPanelIndicatorAsyncHandler } from '../../../src/application/sync-midi-panel-indicator.async-handler';
 import { ToggleLightCommandAsyncHandler } from '../../../src/application/toggle-light-command.async-handler';
+import type { ButtonId } from '../../../src/domain/model/button-id.vo';
 import type { CommandId } from '../../../src/domain/model/command-id.vo';
 import { CommandKind } from '../../../src/domain/model/command-kind.vo';
 import { CommandStatus } from '../../../src/domain/model/command-status.vo';
 import { CommandStoredEvent } from '../../../src/domain/model/command-stored.event';
 import type { IntensityDirectionValue } from '../../../src/domain/model/intensity-direction.vo';
+import type { LightId } from '../../../src/domain/model/light-id.vo';
+import type { LightState } from '../../../src/domain/model/light-state.vo';
+import { LightToggledEvent } from '../../../src/domain/model/light-toggled.event';
 import { ButtonMappingResolver } from '../../../src/domain/services/button-mapping-resolver.service';
 import { MidiInputTriggerPolicy } from '../../../src/domain/services/midi-input-trigger.policy';
 import type { LoadLightControlConfigurationUseCase } from '../../../src/ports/in/load-light-control-configuration.use-case';
+import type { LoadPanelLedConfigurationUseCase } from '../../../src/ports/in/load-panel-led-configuration.use-case';
 import type { ReceiveMidiInputUseCase } from '../../../src/ports/in/receive-midi-input.use-case';
 import type { ReplayPendingAdjustLightIntensityCommandsUseCase } from '../../../src/ports/in/replay-pending-adjust-light-intensity-commands.use-case';
 import type { ReplayPendingToggleLightCommandsUseCase } from '../../../src/ports/in/replay-pending-toggle-light-commands.use-case';
@@ -86,6 +97,21 @@ export interface IntensityControlConfigOverrides {
   readonly unreadable?: boolean;
 }
 
+export interface PanelLedConfigOverrides {
+  readonly readLedOnVelocity?: () => string | undefined;
+  readonly readLedOffVelocity?: () => string | undefined;
+  readonly readTargetOutputDeviceFilter?: () => string | undefined;
+  readonly readSelfEchoSuppressionMs?: () => string | undefined;
+}
+
+export interface RedispatchLightToggledEventInput {
+  readonly commandId: CommandId;
+  readonly buttonId: ButtonId;
+  readonly lightId: LightId;
+  readonly previousState: LightState;
+  readonly newState: LightState;
+}
+
 export interface WaitForConditionOptions {
   readonly timeoutMs?: number;
   readonly intervalMs?: number;
@@ -98,6 +124,12 @@ export interface InboundPortTestSupportOptions {
   readonly rawDecreaseButtonId?: string;
   readonly rawIntensityStep?: string;
   readonly unreadableIntensityConfig?: boolean;
+  readonly readLedOnVelocity?: () => string | undefined;
+  readonly readLedOffVelocity?: () => string | undefined;
+  readonly readTargetOutputDeviceFilter?: () => string | undefined;
+  readonly readSelfEchoSuppressionMs?: () => string | undefined;
+  readonly midiOutputEnabled?: boolean;
+  readonly midiOutputPortNamePrefix?: string;
 }
 
 /**
@@ -154,15 +186,22 @@ export class InboundPortTestSupport {
   public readonly intensityCommandStoreFilePath: string;
   public readonly hueApplicationKey: string;
   public readonly hueBridgeStub: HueBridgeHttpStub;
+  public readonly midiOutputEnabled: boolean;
+  public readonly midiOutputPortNamePrefix: string | undefined;
 
   private _intensityConfigOverrides: IntensityControlConfigOverrides;
+  private _panelLedConfigOverrides: PanelLedConfigOverrides;
+  private _hasExplicitTargetOutputDeviceFilterOverride: boolean;
   private readonly _lightCatalogRepository: InMemoryLightCatalogRepository;
+  private readonly _panelLedConfigurationRepository: InMemoryPanelLedConfigurationRepository;
   private readonly _activeLightRepository: InMemoryActiveLightRepository;
   private readonly _commandRepository: JsonFileToggleLightCommandRepository;
   private readonly _intensityCommandRepository: JsonFileAdjustLightIntensityCommandRepository;
   private readonly _eventBus: InProcessAsyncEventBusAdapter;
+  private readonly _midiHardwareOutputAdapter: MidiHardwareOutputAdapter;
   private readonly _clock: SystemClockAdapter;
   private readonly _loadLightControlConfigurationUseCase: LoadLightControlConfigurationUseCase;
+  private readonly _loadPanelLedConfigurationUseCase: LoadPanelLedConfigurationUseCase;
   private readonly _receiveMidiInputUseCase: ReceiveMidiInputUseCase;
   private readonly _submitToggleLightCommandUseCase: SubmitToggleLightCommandUseCase;
   private readonly _replayPendingToggleLightCommandsUseCase: ReplayPendingToggleLightCommandsUseCase;
@@ -174,6 +213,10 @@ export class InboundPortTestSupport {
     hueBridgeStub: HueBridgeHttpStub,
     hueApplicationKey: string,
     intensityConfigOverrides: IntensityControlConfigOverrides,
+    panelLedConfigOverrides: PanelLedConfigOverrides,
+    hasExplicitTargetOutputDeviceFilterOverride: boolean,
+    midiOutputEnabled: boolean,
+    midiOutputPortNamePrefix: string | undefined,
   ) {
     this.tempDir = tempDir;
     this.lightCatalogFilePath = join(tempDir, 'device-info.json');
@@ -185,7 +228,12 @@ export class InboundPortTestSupport {
     );
     this.hueApplicationKey = hueApplicationKey;
     this.hueBridgeStub = hueBridgeStub;
+    this.midiOutputEnabled = midiOutputEnabled;
+    this.midiOutputPortNamePrefix = midiOutputPortNamePrefix;
     this._intensityConfigOverrides = { ...intensityConfigOverrides };
+    this._panelLedConfigOverrides = { ...panelLedConfigOverrides };
+    this._hasExplicitTargetOutputDeviceFilterOverride =
+      hasExplicitTargetOutputDeviceFilterOverride;
 
     const lightCatalogConfigAdapter = new JsonLightCatalogConfigAdapter(
       this.lightCatalogFilePath,
@@ -207,9 +255,30 @@ export class InboundPortTestSupport {
         };
       },
     );
+    const panelLedConfigAdapter = new EnvPanelLedConfigAdapter({
+      readLedOnVelocity: () =>
+        this._panelLedConfigOverrides.readLedOnVelocity?.(),
+      readLedOffVelocity: () =>
+        this._panelLedConfigOverrides.readLedOffVelocity?.(),
+      readTargetOutputDeviceFilter: () => {
+        if (
+          this._panelLedConfigOverrides.readTargetOutputDeviceFilter !==
+          undefined
+        ) {
+          return this._panelLedConfigOverrides.readTargetOutputDeviceFilter();
+        }
+        return this._hasExplicitTargetOutputDeviceFilterOverride
+          ? undefined
+          : this.midiOutputPortNamePrefix;
+      },
+      readSelfEchoSuppressionMs: () =>
+        this._panelLedConfigOverrides.readSelfEchoSuppressionMs?.(),
+    });
     const buttonMappingResolver = new ButtonMappingResolver();
     const midiInputTriggerPolicy = new MidiInputTriggerPolicy();
     this._lightCatalogRepository = new InMemoryLightCatalogRepository();
+    this._panelLedConfigurationRepository =
+      new InMemoryPanelLedConfigurationRepository();
     this._activeLightRepository = new InMemoryActiveLightRepository();
     this._commandRepository = new JsonFileToggleLightCommandRepository(
       this.commandStoreFilePath,
@@ -218,7 +287,12 @@ export class InboundPortTestSupport {
       new JsonFileAdjustLightIntensityCommandRepository(
         this.intensityCommandStoreFilePath,
       );
+    const midiSelfEchoRegistry = new InMemoryMidiSelfEchoRegistry();
     this._eventBus = new InProcessAsyncEventBusAdapter();
+    this._midiHardwareOutputAdapter = new MidiHardwareOutputAdapter({
+      midiOutputEnabled: this.midiOutputEnabled,
+      portNamePrefix: this.midiOutputPortNamePrefix,
+    });
     this._clock = new SystemClockAdapter();
     const commandIdGenerator = new UuidCommandIdGeneratorAdapter();
     const hueBridgeAdapter = new HueBridgeHttpAdapter({
@@ -242,11 +316,21 @@ export class InboundPortTestSupport {
         this._eventBus,
         this._clock,
       );
+    const syncMidiPanelIndicatorAsyncHandler =
+      new SyncMidiPanelIndicatorAsyncHandler(
+        this._panelLedConfigurationRepository,
+        this._midiHardwareOutputAdapter,
+        midiSelfEchoRegistry,
+        this._clock,
+      );
     this._eventBus.subscribeToCommandStored((event) =>
       toggleLightCommandAsyncHandler.handle(event),
     );
     this._eventBus.subscribeToCommandStored((event) =>
       adjustLightIntensityCommandAsyncHandler.handle(event),
+    );
+    this._eventBus.subscribeToLightToggled((event) =>
+      syncMidiPanelIndicatorAsyncHandler.handle(event),
     );
 
     this._loadLightControlConfigurationUseCase =
@@ -257,6 +341,12 @@ export class InboundPortTestSupport {
         buttonMappingResolver,
         this._lightCatalogRepository,
       );
+    this._loadPanelLedConfigurationUseCase =
+      new LoadPanelLedConfigurationService(
+        panelLedConfigAdapter,
+        this._panelLedConfigurationRepository,
+        this._midiHardwareOutputAdapter,
+      );
     this._receiveMidiInputUseCase = new ReceiveMidiInputService(
       midiInputTriggerPolicy,
       this._lightCatalogRepository,
@@ -266,6 +356,7 @@ export class InboundPortTestSupport {
       this._eventBus,
       this._clock,
       commandIdGenerator,
+      midiSelfEchoRegistry,
     );
     this._submitToggleLightCommandUseCase =
       new SubmitToggleLightCommandService(
@@ -315,6 +406,16 @@ export class InboundPortTestSupport {
       throw error;
     }
 
+    const midiOutputEnabled =
+      options.midiOutputEnabled ??
+      options.midiOutputPortNamePrefix !== undefined;
+
+    const hasExplicitTargetOutputDeviceFilterOverride =
+      Object.prototype.hasOwnProperty.call(
+        options,
+        'readTargetOutputDeviceFilter',
+      );
+
     return new InboundPortTestSupport(
       tempDir,
       hueBridgeStub,
@@ -325,10 +426,20 @@ export class InboundPortTestSupport {
         rawIntensityStep: options.rawIntensityStep,
         unreadable: options.unreadableIntensityConfig,
       },
+      {
+        readLedOnVelocity: options.readLedOnVelocity,
+        readLedOffVelocity: options.readLedOffVelocity,
+        readTargetOutputDeviceFilter: options.readTargetOutputDeviceFilter,
+        readSelfEchoSuppressionMs: options.readSelfEchoSuppressionMs,
+      },
+      hasExplicitTargetOutputDeviceFilterOverride,
+      midiOutputEnabled,
+      options.midiOutputPortNamePrefix,
     );
   }
 
   public async dispose(): Promise<void> {
+    this.closeMidiOutputPorts();
     await this.hueBridgeStub.stop();
     await rm(this.tempDir, { recursive: true, force: true });
   }
@@ -343,8 +454,39 @@ export class InboundPortTestSupport {
     this._intensityConfigOverrides = { ...overrides };
   }
 
+  public get panelLedConfigOverrides(): PanelLedConfigOverrides {
+    return { ...this._panelLedConfigOverrides };
+  }
+
+  public setPanelLedConfigOverrides(overrides: PanelLedConfigOverrides): void {
+    this._panelLedConfigOverrides = { ...overrides };
+    this._hasExplicitTargetOutputDeviceFilterOverride =
+      Object.prototype.hasOwnProperty.call(
+        overrides,
+        'readTargetOutputDeviceFilter',
+      );
+  }
+
   public get loadLightControlConfigurationUseCase(): LoadLightControlConfigurationUseCase {
     return this._loadLightControlConfigurationUseCase;
+  }
+
+  public get loadPanelLedConfigurationUseCase(): LoadPanelLedConfigurationUseCase {
+    return this._loadPanelLedConfigurationUseCase;
+  }
+
+  /**
+   * Initializes MIDI output ports via the real MidiHardwareOutputAdapter.
+   */
+  public initializeMidiOutputPorts(): void {
+    this._midiHardwareOutputAdapter.initializePorts();
+  }
+
+  /**
+   * Closes any open MIDI output ports held by the test harness (auto-called in dispose()).
+   */
+  public closeMidiOutputPorts(): void {
+    this._midiHardwareOutputAdapter.closePorts();
   }
 
   public get receiveMidiInputUseCase(): ReceiveMidiInputUseCase {
@@ -401,6 +543,25 @@ export class InboundPortTestSupport {
     await this.redispatchCommandStoredEvent(
       commandId,
       CommandKind.ADJUST_LIGHT_INTENSITY,
+    );
+  }
+
+  /**
+   * Re-dispatches a LightToggledEvent on the real InProcessAsyncEventBusAdapter
+   * to test duplicate and concurrent CommandId idempotency for MIDI Panel Feedback (EARS 3.5).
+   */
+  public async redispatchLightToggledEvent(
+    input: RedispatchLightToggledEventInput,
+  ): Promise<void> {
+    await this._eventBus.publish(
+      LightToggledEvent.create(
+        input.commandId,
+        input.buttonId,
+        input.lightId,
+        input.previousState,
+        input.newState,
+        this._clock.now(),
+      ),
     );
   }
 

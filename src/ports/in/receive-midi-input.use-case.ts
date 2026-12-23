@@ -20,6 +20,10 @@ export type MidiInputHandlingResult =
       readonly outcome: 'IGNORED_NON_TRIGGERING';
     }
   | {
+      readonly outcome: 'IGNORED_SELF_ECHO';
+      readonly buttonId: ButtonId;
+    }
+  | {
       readonly outcome: 'IGNORED_UNMAPPED';
       readonly buttonId: ButtonId;
     }
