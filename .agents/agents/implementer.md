@@ -29,6 +29,7 @@ Implements minimal production code to pass approved Red tests, refactors cleanly
 - **Never weaken, skip, comment out, delete, or alter approved tests**; report any test or spec conflict to the Orchestrator.
 - Never add, remove, or change dependencies or plugin/library versions without explicit approval.
 - Keep scope strictly minimal for the current task slice; enforce DDD boundaries, cycle-free hexagonal dependencies, thin 1-to-1 `application` services, and the validate -> persist -> `CommandStoredEvent` -> async handler pipeline.
+- During TDD **Refactor**, extract cohesive, well-named shared primitives within the appropriate layer to eliminate verbatim copy-paste across sibling command lifecycles, store I/O plumbing, replay loops, intake flows, or async handlers—without altering approved tests or broadening feature scope.
 - Never edit specs, `tasks.md`, `review.md`, or `verification.md`.
 
 ## Done Criteria

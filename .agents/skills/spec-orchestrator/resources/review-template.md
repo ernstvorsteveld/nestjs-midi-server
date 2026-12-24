@@ -18,7 +18,7 @@
 - [ ] **Strict Scope & Glossary**: No unsolicited scope; Ubiquitous Language matches `docs/glossary.md` (Markdown table).
 - [ ] **DDD Rules**: Rich domain model, cohesive DDD modules (`shared/` + `<capability>/`, no flat catch-all or cross-module internal coupling), aggregate boundaries, typed VO identities, domain events, no anemic/leaky models.
 - [ ] **Hexagonal Dependencies**: Cycle-free layers (`domain` / `ports` / `application` / `adapters`); subdomain subpackages mirrored across layers; `adapters.out` grouped strictly by technical role (no config loaders or ephemeral registries in `persistence`); thin 1-to-1 `application` services.
-- [ ] **Command-First & Pagination**: Mutating operations use validate -> persist -> `CommandStoredEvent` -> async handler; collection queries paginate (`pageNumber`, `pageSize`, deterministic sort).
+- [ ] **Command-First & Pagination**: Mutating operations use validate -> persist -> `CommandStoredEvent` -> async handler; 2+ commands factor out shared lifecycle/store/replay/handler primitives instead of verbatim duplication; collection queries paginate (`pageNumber`, `pageSize`, deterministic sort).
 - [ ] **OpenAPI & REST** *(if HTTP API)*: Contract-first `<openapi-spec>`, `*RequestPayload`/`*ResponsePayload`, `202 Accepted`, `ErrorResponsePayload`, stubs outside `./src`, `<http-examples-doc>` synced.
 - [ ] **TDD & Testing Rules** *(Phase 4)*: Outside-in `ports.in` / `adapters.in.rest` tests, zero mocking, no direct domain behavior calls in `ports.in` tests, no weakened/skipped tests, polling assertions (no fixed sleeps).
 
