@@ -14,7 +14,7 @@ Procedural setup for a TypeScript + NestJS hexagonal project. Obey `.agents/rule
    - Run `update-agents` (with permission).
    - Create `docs/glossary.md` as a Markdown table (`| Term | Definition | Notes |`).
 3. **Scaffold or align baseline** (per `.agents/rules/typescript-nestjs.md`):
-   - **Greenfield repo**: Create `package.json`, `tsconfig.json`, `tsconfig.build.json`, `nest-cli.json`, `eslint.config.mjs`, `.prettierrc`, `src/` 4-layer directories (`domain/model`, `domain/services`, `application`, `ports/in`, `ports/out`, `adapters/in`, `adapters/out`), composition root (`src/app.module.ts`, `src/main.ts`), and `test/` (`architecture/`, `ports/in/`, `adapters/in/rest/` if REST) with automated architecture tests.
+   - **Greenfield repo**: Create `package.json`, `tsconfig.json`, `tsconfig.build.json`, `nest-cli.json`, `eslint.config.mjs`, `.prettierrc`, `src/` 4-layer directories (`domain/model`, `domain/services`, `application`, `ports/in`, `ports/out`, `adapters/in`, `adapters/out`), modular composition root (`src/app.module.ts`, `src/main.ts`, `src/composition/`), and `test/` (`architecture/`, `ports/in/`, `adapters/in/rest/` if REST) with automated architecture tests.
    - **Existing repo**: Keep existing working code intact; add agreed baseline directories and automated architecture tests without unsolicited refactors.
    - Do **not** write feature code or feature tests during bootstrap.
 4. **Verify & continue**:

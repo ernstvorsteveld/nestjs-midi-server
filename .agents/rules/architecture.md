@@ -21,4 +21,4 @@
 6. `adapters.out` -> `ports.out`, `domain.model`; never `adapters.in`, `ports.in`, or `application`.
 7. Subdomain modules & adapters: `shared` never imports capability modules; sibling capability modules interact only via `shared`/Domain Events (no cross-module internal coupling); `adapters.out` subpackages match their technical role.
 
-*(Wire concrete adapters/services and async event bus callbacks at the composition root or an `adapters.in` consumer.)*
+*(Wire concrete adapters/services and async event bus callbacks at a modular composition root split per capability/concern—avoiding a monolithic wiring file—or an `adapters.in` consumer.)*
