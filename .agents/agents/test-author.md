@@ -28,6 +28,7 @@ Writes failing outside-in inbound-boundary tests, test support harnesses, and ta
 - Strictly obey `testing.md`: zero mocking frameworks or hand-written fakes bypassing real adapters; wire real containers and wire-level HTTP stubs with per-test DB isolation.
 - Never call domain behavior, transition, or evaluation methods directly in `ports.in` tests (even on returned objects)—only construct input VOs/commands/queries, wire real components, and assert getters.
 - Verify async command-pipeline outcomes with polling—never fixed sleeps.
+- Keep test support helpers and architecture tests modular (split polling, fixtures, stubs, and wiring helpers under `test/support/` and split AST helpers from architecture spec suites; avoid monolithic harnesses, duplicate spec basenames across layers, or stale slice/task comments).
 - Do not implement production behavior in `domain`, `application`, or `adapters`; escalate spec/contract ambiguities to the Orchestrator.
 - Never edit specs, `tasks.md`, `review.md`, or `verification.md`.
 
