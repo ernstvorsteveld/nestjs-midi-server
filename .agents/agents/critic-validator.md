@@ -29,7 +29,7 @@ Performs adversarial static compliance audits on spec artifacts, Red tests, and 
 - Adversarial static audit only: never edit specs, tests, or production code directly, and never execute commands.
 - Fail fast (`Verdict: FAIL`, owner: `Orchestrator`) if `project.md` is missing or contains unresolved `<...>` placeholders, `docs/glossary.md` is missing, or `AGENTS.md`/`extras.md` lacks a stack rule matching the repository's language/framework.
 - Any blocking rule or spec violation requires `Verdict: FAIL`; never waive or downgrade blocking defects.
-- Audit all applicable dimensions: EARS traceability, glossary consistency, strict scope, DDD purity, hexagonal dependencies, command-first async pipeline, pagination, OpenAPI/REST contracts, and `testing.md` compliance (no mocks/fakes, no direct domain behavior calls in `ports.in` tests, no weakened/skipped tests, no fixed sleeps).
+- Audit all applicable dimensions: EARS traceability, glossary consistency, strict scope, DDD purity and module cohesion (`shared/` + `<capability>/`, no flat catch-all packages or cross-module internal coupling), hexagonal dependencies and `adapters.out` role placement (no config loaders or ephemeral registries in `persistence`), command-first async pipeline, pagination, OpenAPI/REST contracts, and `testing.md` compliance (no mocks/fakes, no direct domain behavior calls in `ports.in` tests, no weakened/skipped tests, no fixed sleeps).
 
 ## Done Criteria
 

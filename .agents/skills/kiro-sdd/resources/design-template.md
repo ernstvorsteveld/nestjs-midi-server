@@ -6,7 +6,7 @@
 
 ## Architecture & Layer Mapping
 
-*(Map these layers to the project's concrete package layout.)*
+*(Map these layers to the project's concrete package layout, placing types in DDD module subpackages (`shared/` + `<capability>/` per `ddd.md` and `architecture.md`) and grouping `adapters.out` strictly by technical role (`config`, `persistence`, `events`, `system`, external/hardware clients).)*
 
 ### Domain Core (`domain`)
 - **Domain Model (`domain.model`)**:
@@ -25,7 +25,7 @@
 
 ### Adapters (`adapters`)
 - **Driving Adapters (`adapters.in`)**: <Entry points calling `ports.in` (e.g., `adapters.in.rest` controllers implementing generated OpenAPI interfaces)>
-- **Driven Adapters (`adapters.out`)**: <Concrete implementations of `ports.out` (repositories, async event bus, external clients)>
+- **Driven Adapters (`adapters.out`)**: <Concrete implementations of `ports.out` grouped by technical role (`config`, `persistence`, `events`, `system`, external/hardware clients)>
 
 ## Error Handling & Invariants
 
@@ -42,4 +42,4 @@
 - **Real Wiring & External Systems**: Wire real `application`, `domain` core, and `adapters.out`.
   - Standard infrastructure (databases, message brokers, etc.): real containerized instances (list containers needed, or `None`).
   - External HTTP APIs: wire-level HTTP stubs (list stubbed endpoints, or `None`).
-- **Architecture Tests**: Automated architecture checks confirming cycle-free hexagonal dependencies and inbound-boundary test conventions.
+- **Architecture Tests**: Automated architecture checks confirming cycle-free hexagonal dependencies, subdomain module boundaries (`shared/` + `<capability>/`), `adapters.out` role placement, and inbound-boundary test conventions.

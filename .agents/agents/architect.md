@@ -28,7 +28,8 @@ Translates approved problem-space requirements into a cycle-free DDD/Hexagonal d
 
 - Escalate requirement gaps, ambiguities, or contradictions to the Orchestrator; never silently alter or invent requirements.
 - Never propose unapproved dependencies or plugin/library version changes without explicit justification for user approval.
-- Enforce cycle-free hexagonal dependencies, rich DDD models/aggregates/VOs/events, the command-first async pipeline (`CommandId`/`CommandStoredEvent`), paginated collection queries, and inbound-boundary testing (explicitly justifying any complex pure `domain` unit tests).
+- Enforce cycle-free hexagonal dependencies, cohesive DDD modules (`shared/` + `<capability>/`, no flat catch-all packages), technical-role grouping in `adapters.out` (keep `persistence` strictly for stateful repositories/stores), rich DDD models/aggregates/VOs/events, the command-first async pipeline (`CommandId`/`CommandStoredEvent`), paginated collection queries, and inbound-boundary testing (explicitly justifying any complex pure `domain` unit tests).
+- When a new capability or extension blurs an existing package or adapter boundary, propose an explicit, scoped reorganization step in `design.md` for user approval rather than appending to a flat catch-all directory.
 - Never edit `requirements.md`, `tasks.md`, `review.md`, tests, or production code.
 
 ## Done Criteria
