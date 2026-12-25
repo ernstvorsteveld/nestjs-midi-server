@@ -8,15 +8,15 @@ import {
 import {
   LOAD_LIGHT_CONTROL_CONFIGURATION_USE_CASE,
   type LoadLightControlConfigurationUseCase,
-} from '../../../ports/in/load-light-control-configuration.use-case';
+} from '../../../ports/in/light-control/load-light-control-configuration.use-case';
 import {
   REPLAY_PENDING_ADJUST_LIGHT_INTENSITY_COMMANDS_USE_CASE,
   type ReplayPendingAdjustLightIntensityCommandsUseCase,
-} from '../../../ports/in/replay-pending-adjust-light-intensity-commands.use-case';
+} from '../../../ports/in/light-control/replay-pending-adjust-light-intensity-commands.use-case';
 import {
   REPLAY_PENDING_TOGGLE_LIGHT_COMMANDS_USE_CASE,
   type ReplayPendingToggleLightCommandsUseCase,
-} from '../../../ports/in/replay-pending-toggle-light-commands.use-case';
+} from '../../../ports/in/light-control/replay-pending-toggle-light-commands.use-case';
 
 /**
  * Driving lifecycle adapter loading Light Control configuration during NestJS module initialization

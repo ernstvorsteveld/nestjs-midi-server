@@ -1,4 +1,4 @@
-import type { ClockPort } from '../../../ports/out/clock.port';
+import type { ClockPort } from '../../../ports/out/shared/clock.port';
 
 /**
  * Driven system adapter providing current wall-clock timestamps.

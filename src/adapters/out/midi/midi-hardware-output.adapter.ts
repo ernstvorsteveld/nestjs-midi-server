@@ -1,7 +1,8 @@
 import * as midi from 'midi';
-import { MidiOutputDeviceFilter } from '../../../domain/model/midi-output-device-filter.vo';
-import type { NoteOnIndicatorSignal } from '../../../domain/model/note-on-indicator-signal.vo';
-import type { MidiOutputPort } from '../../../ports/out/midi-output.port';
+import { MidiOutputDeviceFilter } from '../../../domain/model/midi-panel-feedback/midi-output-device-filter.vo';
+import type { NoteOnIndicatorSignal } from '../../../domain/model/midi-panel-feedback/note-on-indicator-signal.vo';
+import type { MidiOutputPort } from '../../../ports/out/midi-panel-feedback/midi-output.port';
+import type { LoggerPort } from '../../../ports/out/shared/logger.port';
 
 const NOTE_ON_CHANNEL_1_STATUS = 0x90;
 
@@ -40,7 +41,8 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
   private connectedPorts: ConnectedMidiOutputPort[] = [];
 
   public constructor(
-    options: MidiHardwareOutputAdapterOptions = { midiOutputEnabled: true },
+    options: MidiHardwareOutputAdapterOptions,
+    private readonly logger: LoggerPort,
   ) {
     this.midiOutputEnabled = options.midiOutputEnabled;
     if (options.targetOutputDeviceFilter !== undefined) {
@@ -70,7 +72,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
     this.closePorts();
 
     if (!this.midiOutputEnabled) {
-      console.info(
+      this.logger.info(
         '[MidiHardwareOutputAdapter] MIDI hardware output is disabled; skipping MIDI output port initialization.',
       );
       return;
@@ -80,7 +82,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
     try {
       discoveredPorts = this.enumerateOutputPorts();
     } catch (error: unknown) {
-      console.error(
+      this.logger.error(
         `[MidiHardwareOutputAdapter] Failed to enumerate MIDI output ports: ${this.formatError(error)}`,
       );
       return;
@@ -94,7 +96,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
           )
         : discoveredPorts.filter((port) => {
             if (this.isRecognizedLoopbackDevice(port.portName)) {
-              console.info(
+              this.logger.info(
                 `[MidiHardwareOutputAdapter] Excluding recognized MIDI loopback device: ${port.portName}`,
               );
               return false;
@@ -103,7 +105,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
           });
 
     if (matchingPorts.length === 0) {
-      console.warn(
+      this.logger.warn(
         '[MidiHardwareOutputAdapter] No connected MIDI output devices found.',
       );
       return;
@@ -119,7 +121,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
           portName: port.portName,
           output,
         });
-        console.info(
+        this.logger.info(
           `[MidiHardwareOutputAdapter] MIDI output port ${port.portIndex} connected: ${port.portName}`,
         );
       } catch (error: unknown) {
@@ -130,7 +132,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
             // Ignore cleanup error on failed port initialization.
           }
         }
-        console.error(
+        this.logger.error(
           `[MidiHardwareOutputAdapter] Failed to open MIDI output port ${port.portIndex} (${port.portName}): ${this.formatError(error)}`,
         );
       }
@@ -154,7 +156,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
         this.enumerateOutputPorts().map((port) => port.portName),
       );
     } catch (error: unknown) {
-      console.warn(
+      this.logger.warn(
         `[MidiHardwareOutputAdapter] Failed to probe active MIDI output ports prior to send: ${this.formatError(error)}`,
       );
     }
@@ -181,7 +183,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
 
         entry.output.sendMessage(message);
       } catch (error: unknown) {
-        console.error(
+        this.logger.error(
           `[MidiHardwareOutputAdapter] Failed to deliver Note On indicator [${message.join(', ')}] to MIDI output port '${entry.portName}' (index ${entry.portIndex}): ${this.formatError(error)}`,
         );
       }
@@ -208,7 +210,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
       try {
         entry.output.closePort();
       } catch (error: unknown) {
-        console.error(
+        this.logger.error(
           `[MidiHardwareOutputAdapter] Failed to close MIDI output port '${entry.portName}' (index ${entry.portIndex}): ${this.formatError(error)}`,
         );
       }

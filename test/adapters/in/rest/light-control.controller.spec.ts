@@ -1,7 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdir } from 'node:fs/promises';
 import type { INestApplication } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 import type { App } from 'supertest/types';
@@ -10,15 +9,26 @@ import type {
   ErrorResponsePayload,
 } from '../../../../generated/openapi/midi-server-api';
 import { AppModule } from '../../../../src/app.module';
-import { CommandStatus } from '../../../../src/domain/model/command-status.vo';
+import { LightControlModule } from '../../../../src/composition/light-control.module';
+import { MIDI_ECHO_SUPPRESSION_PORT } from '../../../../src/composition/tokens';
+import { NoteOnMessage } from '../../../../src/domain/model/light-control/midi-input.vo';
+import { ButtonId } from '../../../../src/domain/model/shared/button-id.vo';
+import { CommandKind } from '../../../../src/domain/model/shared/command-kind.vo';
+import { CommandStatus } from '../../../../src/domain/model/shared/command-status.vo';
+import { MidiVelocity } from '../../../../src/domain/model/shared/midi-velocity.vo';
+import {
+  RECEIVE_MIDI_INPUT_USE_CASE,
+  type ReceiveMidiInputUseCase,
+} from '../../../../src/ports/in/light-control/receive-midi-input.use-case';
 import {
   type ButtonMappingFixtureEntry,
   type LightCatalogFixtureEntry,
   type PersistedAdjustLightIntensityCommandRecord,
   type PersistedToggleLightCommandRecord,
-  waitForCondition,
-} from '../../../ports/in/inbound-port-test-support';
+  TempLightControlWorkspace,
+} from '../../../support/fixtures';
 import { HueBridgeHttpStub } from '../../../support/hue-bridge-http-stub';
+import { waitForCondition } from '../../../support/polling';
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -48,15 +58,6 @@ interface BootApplicationOptions {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isNodeErrorWithCode(error: unknown, code: string): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { readonly code?: unknown }).code === code
-  );
 }
 
 function assertValidIsoTimestamp(value: unknown): string {
@@ -120,15 +121,12 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
   const hueApplicationKey = 'rest-test-hue-application-key';
 
   let savedEnv: Partial<Record<ManagedEnvKey, string | undefined>> = {};
-  let tempDir: string | undefined;
-  let lightCatalogFilePath: string | undefined;
-  let buttonMappingsFilePath: string | undefined;
-  let commandStoreFilePath: string | undefined;
-  let intensityCommandStoreFilePath: string | undefined;
+  let workspace: TempLightControlWorkspace | undefined;
   let hueBridgeStub: HueBridgeHttpStub | undefined;
   let app: INestApplication<App> | undefined;
 
   const requirePaths = (): {
+    readonly workspace: TempLightControlWorkspace;
     readonly tempDir: string;
     readonly lightCatalogFilePath: string;
     readonly buttonMappingsFilePath: string;
@@ -136,149 +134,55 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
     readonly intensityCommandStoreFilePath: string;
     readonly hueBridgeStub: HueBridgeHttpStub;
   } => {
-    if (
-      tempDir === undefined ||
-      lightCatalogFilePath === undefined ||
-      buttonMappingsFilePath === undefined ||
-      commandStoreFilePath === undefined ||
-      intensityCommandStoreFilePath === undefined ||
-      hueBridgeStub === undefined
-    ) {
+    if (workspace === undefined || hueBridgeStub === undefined) {
       throw new Error('Test environment was not initialized');
     }
     return {
-      tempDir,
-      lightCatalogFilePath,
-      buttonMappingsFilePath,
-      commandStoreFilePath,
-      intensityCommandStoreFilePath,
+      workspace,
+      tempDir: workspace.tempDir,
+      lightCatalogFilePath: workspace.lightCatalogFilePath,
+      buttonMappingsFilePath: workspace.buttonMappingsFilePath,
+      commandStoreFilePath: workspace.commandStoreFilePath,
+      intensityCommandStoreFilePath: workspace.intensityCommandStoreFilePath,
       hueBridgeStub,
     };
   };
 
-  const writeLightCatalogFixture = async (
+  const writeLightCatalogFixture = (
     lights: ReadonlyArray<LightCatalogFixtureEntry>,
-  ): Promise<void> => {
-    const env = requirePaths();
-    const payload = {
-      errors: [],
-      data: lights.map((light) => {
-        const entry: Record<string, unknown> = {
-          id: light.id,
-          metadata: {
-            name: light.name,
-          },
-          on: {
-            on: light.isOn ?? false,
-          },
-          type: 'light',
-        };
-        if (light.dimming !== undefined) {
-          entry.dimming = light.dimming;
-        }
-        return entry;
-      }),
-    };
-    await writeFile(
-      env.lightCatalogFilePath,
-      JSON.stringify(payload, null, 2),
-      'utf-8',
-    );
-  };
+  ): Promise<void> => requirePaths().workspace.writeLightCatalogFixture(lights);
 
-  const writeButtonMappingsFixture = async (
+  const writeButtonMappingsFixture = (
     mappings: ReadonlyArray<ButtonMappingFixtureEntry>,
-  ): Promise<void> => {
-    const env = requirePaths();
-    const payload = mappings.map((mapping) => ({
-      commandId: String(mapping.commandId),
-      deviceId: mapping.deviceId ?? '',
-      name: mapping.name,
-    }));
-    await writeFile(
-      env.buttonMappingsFilePath,
-      JSON.stringify(payload, null, 2),
-      'utf-8',
-    );
-  };
+  ): Promise<void> =>
+    requirePaths().workspace.writeButtonMappingsFixture(mappings);
 
-  const seedCommandStore = async (
+  const seedCommandStore = (
     records: ReadonlyArray<PersistedToggleLightCommandRecord>,
-  ): Promise<void> => {
-    const env = requirePaths();
-    await writeFile(
-      env.commandStoreFilePath,
-      JSON.stringify(records, null, 2),
-      'utf-8',
-    );
-  };
+  ): Promise<void> => requirePaths().workspace.seedCommandStore(records);
 
-  const readCommandStore = async (): Promise<
+  const readCommandStore = (): Promise<
     ReadonlyArray<PersistedToggleLightCommandRecord>
-  > => {
-    const env = requirePaths();
-    try {
-      const raw = await readFile(env.commandStoreFilePath, 'utf-8');
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) {
-        throw new Error(
-          `Expected JSON array in ${env.commandStoreFilePath}, received ${typeof parsed}`,
-        );
-      }
-      return parsed as ReadonlyArray<PersistedToggleLightCommandRecord>;
-    } catch (error: unknown) {
-      if (isNodeErrorWithCode(error, 'ENOENT')) {
-        return [];
-      }
-      throw error;
-    }
-  };
+  > => requirePaths().workspace.readCommandStore();
 
-  const findPersistedCommand = async (
+  const findPersistedCommand = (
     commandId: string,
-  ): Promise<PersistedToggleLightCommandRecord | undefined> => {
-    const records = await readCommandStore();
-    return records.find((record) => record.commandId === commandId);
-  };
+  ): Promise<PersistedToggleLightCommandRecord | undefined> =>
+    requirePaths().workspace.findPersistedCommand(commandId);
 
-  const seedIntensityCommandStore = async (
+  const seedIntensityCommandStore = (
     records: ReadonlyArray<PersistedAdjustLightIntensityCommandRecord>,
-  ): Promise<void> => {
-    const env = requirePaths();
-    await writeFile(
-      env.intensityCommandStoreFilePath,
-      JSON.stringify(records, null, 2),
-      'utf-8',
-    );
-  };
+  ): Promise<void> =>
+    requirePaths().workspace.seedIntensityCommandStore(records);
 
-  const readIntensityCommandStore = async (): Promise<
+  const readIntensityCommandStore = (): Promise<
     ReadonlyArray<PersistedAdjustLightIntensityCommandRecord>
-  > => {
-    const env = requirePaths();
-    try {
-      const raw = await readFile(env.intensityCommandStoreFilePath, 'utf-8');
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) {
-        throw new Error(
-          `Expected JSON array in ${env.intensityCommandStoreFilePath}, received ${typeof parsed}`,
-        );
-      }
-      return parsed as ReadonlyArray<PersistedAdjustLightIntensityCommandRecord>;
-    } catch (error: unknown) {
-      if (isNodeErrorWithCode(error, 'ENOENT')) {
-        return [];
-      }
-      throw error;
-    }
-  };
+  > => requirePaths().workspace.readIntensityCommandStore();
 
-  const findPersistedIntensityCommand = async (
+  const findPersistedIntensityCommand = (
     commandId: string,
-  ): Promise<PersistedAdjustLightIntensityCommandRecord | undefined> => {
-    const records = await readIntensityCommandStore();
-    return records.find((record) => record.commandId === commandId);
-  };
+  ): Promise<PersistedAdjustLightIntensityCommandRecord | undefined> =>
+    requirePaths().workspace.findPersistedIntensityCommand(commandId);
 
   const bootApplication = async (
     options: BootApplicationOptions = {},
@@ -448,14 +352,9 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
       savedEnv[key] = process.env[key];
     }
 
-    tempDir = await mkdtemp(join(tmpdir(), 'light-control-rest-test-'));
-    lightCatalogFilePath = join(tempDir, 'device-info.json');
-    buttonMappingsFilePath = join(tempDir, 'device-mappings.json');
-    commandStoreFilePath = join(tempDir, 'toggle-light-commands.json');
-    intensityCommandStoreFilePath = join(
-      tempDir,
-      'adjust-light-intensity-commands.json',
-    );
+    workspace = await TempLightControlWorkspace.create({
+      prefix: 'light-control-rest-test-',
+    });
 
     hueBridgeStub = new HueBridgeHttpStub({
       expectedApplicationKey: hueApplicationKey,
@@ -474,14 +373,10 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
         await hueBridgeStub.stop();
         hueBridgeStub = undefined;
       }
-      if (tempDir !== undefined) {
-        await rm(tempDir, { recursive: true, force: true });
-        tempDir = undefined;
+      if (workspace !== undefined) {
+        await workspace.dispose();
+        workspace = undefined;
       }
-      lightCatalogFilePath = undefined;
-      buttonMappingsFilePath = undefined;
-      commandStoreFilePath = undefined;
-      intensityCommandStoreFilePath = undefined;
 
       for (const key of MANAGED_ENV_KEYS) {
         const previousValue = savedEnv[key];
@@ -1431,6 +1326,113 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
 
       expect(env.hueBridgeStub.getRecordedCalls()).toEqual([]);
       expect(env.hueBridgeStub.getLightBrightness('hue-light-1')).toBe(50);
+    });
+  });
+
+  describe('Standalone LightControlModule.register() DI Composition', () => {
+    it('boots standalone LightControlModule.register() alongside ConfigModule.forRoot({ isGlobal: true }) with optional MIDI_ECHO_SUPPRESSION_PORT resolving to undefined and POST /midi/flip + RECEIVE_MIDI_INPUT_USE_CASE working end-to-end (EARS 1.1, 1.2, 2.1, 3.1, 4.1–4.4)', async () => {
+      await configureStandardCatalogAndMappings({ light1InitialOn: true });
+      const env = requirePaths();
+
+      process.env.MIDI_ENABLED = 'false';
+      process.env.LIGHT_CATALOG_FILE_PATH = env.lightCatalogFilePath;
+      process.env.BUTTON_MAPPINGS_FILE_PATH = env.buttonMappingsFilePath;
+      process.env.COMMAND_STORE_FILE_PATH = env.commandStoreFilePath;
+      process.env.INTENSITY_COMMAND_STORE_FILE_PATH =
+        env.intensityCommandStoreFilePath;
+      process.env.HUE_BRIDGE_HOST = env.hueBridgeStub.baseUrl;
+      process.env.HUE_APPLICATION_KEY =
+        env.hueBridgeStub.expectedApplicationKey;
+      delete process.env.INTENSITY_INCREASE_BUTTON_ID;
+      delete process.env.INTENSITY_DECREASE_BUTTON_ID;
+      delete process.env.INTENSITY_STEP;
+
+      const OPTIONAL_ECHO_SUPPRESSION_PROBE = Symbol(
+        'OPTIONAL_ECHO_SUPPRESSION_PROBE',
+      );
+
+      const moduleRef = await Test.createTestingModule({
+        imports: [
+          ConfigModule.forRoot({ isGlobal: true }),
+          LightControlModule.register(),
+        ],
+        providers: [
+          {
+            provide: OPTIONAL_ECHO_SUPPRESSION_PROBE,
+            inject: [{ token: MIDI_ECHO_SUPPRESSION_PORT, optional: true }],
+            useFactory: (
+              echoSuppressionPort?: unknown,
+            ): { readonly resolvedPort: unknown } => ({
+              resolvedPort: echoSuppressionPort,
+            }),
+          },
+        ],
+      }).compile();
+
+      const nestApp: INestApplication<App> = moduleRef.createNestApplication();
+      await nestApp.init();
+      app = nestApp;
+
+      // Without sibling capability modules, MIDI_ECHO_SUPPRESSION_PORT is unbound
+      // and optional DI injection resolves cleanly to undefined.
+      expect(() =>
+        moduleRef.get<unknown>(MIDI_ECHO_SUPPRESSION_PORT, { strict: false }),
+      ).toThrow();
+      const probe = moduleRef.get<{ readonly resolvedPort: unknown }>(
+        OPTIONAL_ECHO_SUPPRESSION_PROBE,
+      );
+      expect(probe.resolvedPort).toBeUndefined();
+
+      // Verify POST /midi/flip works end-to-end (ON -> OFF)
+      const httpResponse = await request(nestApp.getHttpServer())
+        .post('/midi/flip')
+        .send({ buttonId: 64 })
+        .expect(202)
+        .expect('Content-Type', /application\/json/);
+
+      const accepted = assertCommandAcceptedResponsePayload(httpResponse.body);
+      const processedHttpCommand = await waitForCondition(
+        async () => {
+          const persisted = await findPersistedCommand(accepted.commandId);
+          return persisted?.status === CommandStatus.PROCESSED
+            ? persisted
+            : undefined;
+        },
+        {
+          description: `standalone HTTP toggle command ${accepted.commandId} to reach PROCESSED`,
+        },
+      );
+      expect(processedHttpCommand.status).toBe(CommandStatus.PROCESSED);
+      expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(false);
+
+      // Verify RECEIVE_MIDI_INPUT_USE_CASE works end-to-end without echo suppression port (OFF -> ON)
+      const receiveMidiInputUseCase = moduleRef.get<ReceiveMidiInputUseCase>(
+        RECEIVE_MIDI_INPUT_USE_CASE,
+      );
+      const midiResult = await receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(127)),
+      );
+      expect(midiResult.outcome).toBe('ACCEPTED');
+      if (midiResult.outcome !== 'ACCEPTED') {
+        throw new Error(`Expected ACCEPTED outcome, got ${midiResult.outcome}`);
+      }
+      expect(midiResult.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
+
+      const processedMidiCommand = await waitForCondition(
+        async () => {
+          const persisted = await findPersistedCommand(
+            midiResult.commandId.value,
+          );
+          return persisted?.status === CommandStatus.PROCESSED
+            ? persisted
+            : undefined;
+        },
+        {
+          description: `standalone MIDI toggle command ${midiResult.commandId.value} to reach PROCESSED`,
+        },
+      );
+      expect(processedMidiCommand.status).toBe(CommandStatus.PROCESSED);
+      expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(true);
     });
   });
 });

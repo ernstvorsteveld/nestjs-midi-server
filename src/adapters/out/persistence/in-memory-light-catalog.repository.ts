@@ -1,5 +1,5 @@
-import { LightCatalog } from '../../../domain/model/light-catalog.aggregate';
-import type { LightCatalogRepository } from '../../../ports/out/light-catalog.repository';
+import { LightCatalog } from '../../../domain/model/light-control/light-catalog.aggregate';
+import type { LightCatalogRepository } from '../../../ports/out/light-control/light-catalog.repository';
 
 /**
  * Per-instance in-memory Aggregate Root repository for the active LightCatalog.

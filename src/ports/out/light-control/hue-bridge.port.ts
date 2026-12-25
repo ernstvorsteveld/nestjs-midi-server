@@ -1,0 +1,17 @@
+import { HueLightStatus } from '../../../domain/model/light-control/hue-light-status.vo';
+import { LightIntensity } from '../../../domain/model/light-control/light-intensity.vo';
+import { LightId } from '../../../domain/model/shared/light-id.vo';
+import { LightState } from '../../../domain/model/shared/light-state.vo';
+
+/**
+ * Outbound port for querying and updating Hue Light state and intensity on the external Philips Hue Bridge.
+ */
+export interface HueBridgePort {
+  getLightState(lightId: LightId): Promise<LightState>;
+  setLightState(lightId: LightId, targetState: LightState): Promise<void>;
+  getLightStatus(lightId: LightId): Promise<HueLightStatus>;
+  setLightIntensity(
+    lightId: LightId,
+    targetIntensity: LightIntensity,
+  ): Promise<void>;
+}

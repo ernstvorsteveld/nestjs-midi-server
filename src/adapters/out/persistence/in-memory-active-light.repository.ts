@@ -1,5 +1,5 @@
-import { ActiveLight } from '../../../domain/model/active-light.aggregate';
-import type { ActiveLightRepository } from '../../../ports/out/active-light.repository';
+import { ActiveLight } from '../../../domain/model/light-control/active-light.aggregate';
+import type { ActiveLightRepository } from '../../../ports/out/light-control/active-light.repository';
 
 /**
  * Per-instance in-memory Aggregate Root repository for tracking the currently selected ActiveLight.

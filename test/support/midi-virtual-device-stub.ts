@@ -6,7 +6,7 @@ import * as midi from 'midi';
 import {
   waitForCondition,
   type WaitForConditionOptions,
-} from '../ports/in/inbound-port-test-support';
+} from './polling';
 
 export type RawMidiMessage = readonly [number, number, number];
 

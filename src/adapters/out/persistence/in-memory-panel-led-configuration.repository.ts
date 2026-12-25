@@ -1,8 +1,8 @@
-import { IndicatorVelocity } from '../../../domain/model/indicator-velocity.vo';
-import { MidiOutputDeviceFilter } from '../../../domain/model/midi-output-device-filter.vo';
-import { PanelLedConfiguration } from '../../../domain/model/panel-led-configuration.aggregate';
-import { SelfEchoSuppressionWindow } from '../../../domain/model/self-echo-suppression-window.vo';
-import type { PanelLedConfigurationRepository } from '../../../ports/out/panel-led-configuration.repository';
+import { IndicatorVelocity } from '../../../domain/model/midi-panel-feedback/indicator-velocity.vo';
+import { MidiOutputDeviceFilter } from '../../../domain/model/midi-panel-feedback/midi-output-device-filter.vo';
+import { PanelLedConfiguration } from '../../../domain/model/midi-panel-feedback/panel-led-configuration.aggregate';
+import { SelfEchoSuppressionWindow } from '../../../domain/model/midi-panel-feedback/self-echo-suppression-window.vo';
+import type { PanelLedConfigurationRepository } from '../../../ports/out/midi-panel-feedback/panel-led-configuration.repository';
 
 /**
  * Per-instance in-memory Aggregate Root repository for the active PanelLedConfiguration.

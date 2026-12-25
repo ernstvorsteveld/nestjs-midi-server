@@ -11,20 +11,18 @@ import type {
   CommandAcceptedResponsePayload,
   LightControlApiContract,
 } from '../../../../generated/openapi/midi-server-api';
-import { ButtonId } from '../../../domain/model/button-id.vo';
-import {
-  InvalidButtonIdError,
-  InvalidIntensityDirectionError,
-} from '../../../domain/model/errors';
-import { IntensityDirection } from '../../../domain/model/intensity-direction.vo';
+import { InvalidIntensityDirectionError } from '../../../domain/model/light-control/errors';
+import { IntensityDirection } from '../../../domain/model/light-control/intensity-direction.vo';
+import { ButtonId } from '../../../domain/model/shared/button-id.vo';
+import { InvalidButtonIdError } from '../../../domain/model/shared/errors';
 import {
   SUBMIT_ADJUST_LIGHT_INTENSITY_COMMAND_USE_CASE,
   type SubmitAdjustLightIntensityCommandUseCase,
-} from '../../../ports/in/submit-adjust-light-intensity-command.use-case';
+} from '../../../ports/in/light-control/submit-adjust-light-intensity-command.use-case';
 import {
   SUBMIT_TOGGLE_LIGHT_COMMAND_USE_CASE,
   type SubmitToggleLightCommandUseCase,
-} from '../../../ports/in/submit-toggle-light-command.use-case';
+} from '../../../ports/in/light-control/submit-toggle-light-command.use-case';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

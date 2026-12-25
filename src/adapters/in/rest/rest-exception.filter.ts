@@ -9,11 +9,11 @@ import {
 import type { ErrorResponsePayload } from '../../../../generated/openapi/midi-server-api';
 import {
   ButtonMappingNotFoundError,
-  InvalidButtonIdError,
   InvalidIntensityDirectionError,
   LightNotDimmableError,
   NoActiveLightSelectedError,
-} from '../../../domain/model/errors';
+} from '../../../domain/model/light-control/errors';
+import { InvalidButtonIdError } from '../../../domain/model/shared/errors';
 
 interface JsonHttpResponse {
   status(statusCode: number): {

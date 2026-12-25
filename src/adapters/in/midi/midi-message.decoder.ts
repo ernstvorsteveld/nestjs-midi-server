@@ -1,11 +1,11 @@
-import { ButtonId } from '../../../domain/model/button-id.vo';
 import {
   type MidiInput,
   NoteOffMessage,
   NoteOnMessage,
   UnsupportedMidiMessage,
-} from '../../../domain/model/midi-input.vo';
-import { MidiVelocity } from '../../../domain/model/midi-velocity.vo';
+} from '../../../domain/model/light-control/midi-input.vo';
+import { ButtonId } from '../../../domain/model/shared/button-id.vo';
+import { MidiVelocity } from '../../../domain/model/shared/midi-velocity.vo';
 
 const NOTE_OFF_STATUS_HIGH_NIBBLE = 0x80;
 const NOTE_ON_STATUS_HIGH_NIBBLE = 0x90;

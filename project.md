@@ -19,7 +19,7 @@ All project-specific coordinates, versions, paths, backing services, and depende
 - **Test root**: `test/` (`*.spec.ts` via `package.json` Jest `rootDir: "."` and `testRegex: ".*\\.spec\\.ts$"`) and `test/` (`*.e2e-spec.ts` via `test/jest-e2e.json`)
 - **Application entry point**: `src/main.ts` (`AppModule` in `src/app.module.ts`)
 - **Generated OpenAPI output**: `generated/openapi/` (outside `src/`)
-- **Hexagonal layout**: Active 4-layer layout per `.agents/rules/typescript-nestjs.md` (`src/domain/model`, `src/domain/services`, `src/application`, `src/ports/in`, `src/ports/out`, `src/adapters/in`, `src/adapters/out`); legacy `src/port/` and `src/adapter/` have been removed.
+- **Hexagonal layout**: Active 4-layer layout per `.agents/rules/typescript-nestjs.md` organized into `shared/` and per-capability (`light-control/`, `midi-panel-feedback/`) DDD subpackages across `src/domain/model`, `src/domain/services`, `src/ports/in`, `src/ports/out`, and `src/application`; driving adapters under `src/adapters/in` (`rest`, `midi`, `lifecycle`), technical-role driven adapters under `src/adapters/out` (`config`, `persistence`, `events`, `hue`, `midi`, `system`), and a modular composition root under `src/composition/` imported by a thin `src/app.module.ts`.
 
 ## API & Documentation Paths
 
@@ -40,5 +40,5 @@ All project-specific coordinates, versions, paths, backing services, and depende
 
 *(Supplements the approved TypeScript & NestJS defaults; do not add or change without explicit approval.)*
 
-- **Production (`adapters` only)**: `axios` `^1.12.2`, `@nestjs/axios` `^4.0.1`, `@nestjs/event-emitter` `^3.0.1`, `midi` `^2.0.0`
+- **Production (`adapters` only)**: `axios` `^1.12.2`, `midi` `^2.0.0`
 - **Test only**: `jest` `^29.7.0`, `ts-jest` `^29.2.5`, `supertest` `^7.0.0`, `@nestjs/testing` `^11.0.1`, `typescript` `^5.7.3`

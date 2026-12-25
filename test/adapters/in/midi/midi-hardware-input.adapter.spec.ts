@@ -1,27 +1,27 @@
 import { MidiHardwareInputAdapter } from '../../../../src/adapters/in/midi/midi-hardware-input.adapter';
 import { MidiMessageDecoder } from '../../../../src/adapters/in/midi/midi-message.decoder';
-import { CommandStatus } from '../../../../src/domain/model/command-status.vo';
-import {
-  type ButtonMappingFixtureEntry,
-  InboundPortTestSupport,
-  type PersistedAdjustLightIntensityCommandRecord,
-  type PersistedToggleLightCommandRecord,
-  waitForCondition,
-} from '../../../ports/in/inbound-port-test-support';
+import { CommandStatus } from '../../../../src/domain/model/shared/command-status.vo';
+import type {
+  ButtonMappingFixtureEntry,
+  PersistedAdjustLightIntensityCommandRecord,
+  PersistedToggleLightCommandRecord,
+} from '../../../support/fixtures';
+import { waitForCondition } from '../../../support/polling';
+import { LightControlTestHarness } from '../../../support/wiring';
 
 describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
-  let support: InboundPortTestSupport | undefined;
+  let support: LightControlTestHarness | undefined;
   let adapter: MidiHardwareInputAdapter | undefined;
 
-  const requireSupport = (): InboundPortTestSupport => {
+  const requireSupport = (): LightControlTestHarness => {
     if (!support) {
-      throw new Error('InboundPortTestSupport was not initialized');
+      throw new Error('LightControlTestHarness was not initialized');
     }
     return support;
   };
 
   const configureMappedLightsAndAdapter = async (
-    testSupport: InboundPortTestSupport,
+    testSupport: LightControlTestHarness,
     options: {
       readonly light1InitialOn?: boolean;
       readonly light2InitialOn?: boolean;
@@ -65,7 +65,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
   };
 
   const waitForSingleProcessedCommand = async (
-    testSupport: InboundPortTestSupport,
+    testSupport: LightControlTestHarness,
   ): Promise<PersistedToggleLightCommandRecord> => {
     return waitForCondition(
       async () => {
@@ -85,7 +85,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
   };
 
   const waitForProcessedToggleCount = async (
-    testSupport: InboundPortTestSupport,
+    testSupport: LightControlTestHarness,
     expectedCount: number,
   ): Promise<ReadonlyArray<PersistedToggleLightCommandRecord>> => {
     return waitForCondition(
@@ -107,7 +107,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
   };
 
   const waitForProcessedIntensityCount = async (
-    testSupport: InboundPortTestSupport,
+    testSupport: LightControlTestHarness,
     expectedCount: number,
   ): Promise<ReadonlyArray<PersistedAdjustLightIntensityCommandRecord>> => {
     return waitForCondition(
@@ -129,7 +129,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
   };
 
   const configureIntensityLightsAndAdapter = async (
-    testSupport: InboundPortTestSupport,
+    testSupport: LightControlTestHarness,
     options: {
       readonly dimmable1InitialOn?: boolean;
       readonly dimmable1Brightness?: number;
@@ -230,7 +230,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
   };
 
   beforeEach(async () => {
-    support = await InboundPortTestSupport.create();
+    support = await LightControlTestHarness.create();
   });
 
   afterEach(async () => {

@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import {
   LOAD_PANEL_LED_CONFIGURATION_USE_CASE,
   type LoadPanelLedConfigurationUseCase,
-} from '../../../ports/in/load-panel-led-configuration.use-case';
+} from '../../../ports/in/midi-panel-feedback/load-panel-led-configuration.use-case';
 
 /**
  * Driving lifecycle adapter loading Panel LED Configuration during NestJS module initialization.

@@ -1,10 +1,11 @@
 import axios, { type AxiosInstance } from 'axios';
-import { HueLightStatus } from '../../../domain/model/hue-light-status.vo';
-import { LightId } from '../../../domain/model/light-id.vo';
-import { LightIntensity } from '../../../domain/model/light-intensity.vo';
-import { LightState } from '../../../domain/model/light-state.vo';
-import { MinimumDimLevel } from '../../../domain/model/minimum-dim-level.vo';
-import type { HueBridgePort } from '../../../ports/out/hue-bridge.port';
+import { HueLightStatus } from '../../../domain/model/light-control/hue-light-status.vo';
+import { LightIntensity } from '../../../domain/model/light-control/light-intensity.vo';
+import { MinimumDimLevel } from '../../../domain/model/light-control/minimum-dim-level.vo';
+import { LightId } from '../../../domain/model/shared/light-id.vo';
+import { LightState } from '../../../domain/model/shared/light-state.vo';
+import type { HueBridgePort } from '../../../ports/out/light-control/hue-bridge.port';
+import type { LoggerPort } from '../../../ports/out/shared/logger.port';
 import type {
   HueBridgeHttpConfig,
   HueClipV2UpdateLightIntensityRequest,
@@ -19,7 +20,10 @@ const DEFAULT_TIMEOUT_MS = 5000;
 export class HueBridgeHttpAdapter implements HueBridgePort {
   private readonly httpClient: AxiosInstance;
 
-  public constructor(config: HueBridgeHttpConfig) {
+  public constructor(
+    config: HueBridgeHttpConfig,
+    private readonly logger: LoggerPort,
+  ) {
     const normalizedBaseUrl = config.baseUrl.replace(/\/+$/, '');
     this.httpClient = axios.create({
       baseURL: normalizedBaseUrl,
@@ -170,7 +174,7 @@ export class HueBridgeHttpAdapter implements HueBridgePort {
     }
 
     if (typeof rawMinDimLevel !== 'number') {
-      console.warn(
+      this.logger.warn(
         `[HueBridgeHttpAdapter] Invalid min_dim_level for Hue Light '${lightId.value}'; falling back to default 1%`,
       );
       return MinimumDimLevel.DEFAULT;
@@ -180,7 +184,7 @@ export class HueBridgeHttpAdapter implements HueBridgePort {
       return MinimumDimLevel.create(rawMinDimLevel);
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : String(error);
-      console.warn(
+      this.logger.warn(
         `[HueBridgeHttpAdapter] Invalid min_dim_level for Hue Light '${lightId.value}' (${detail}); falling back to default 1%`,
       );
       return MinimumDimLevel.DEFAULT;

@@ -4,7 +4,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import * as midi from 'midi';
-import type { ReceiveMidiInputUseCase } from '../../../ports/in/receive-midi-input.use-case';
+import type { ReceiveMidiInputUseCase } from '../../../ports/in/light-control/receive-midi-input.use-case';
 import { MidiMessageDecoder } from './midi-message.decoder';
 
 export interface MidiHardwareInputAdapterOptions {
