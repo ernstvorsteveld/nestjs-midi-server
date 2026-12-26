@@ -2,6 +2,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  Optional,
   type OnApplicationBootstrap,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -17,11 +18,12 @@ import {
   REPLAY_PENDING_TOGGLE_LIGHT_COMMANDS_USE_CASE,
   type ReplayPendingToggleLightCommandsUseCase,
 } from '../../../ports/in/light-control/replay-pending-toggle-light-commands.use-case';
+import { LightStateSynchronizationSchedulerAdapter } from './light-state-synchronization-scheduler.adapter';
 
 /**
- * Driving lifecycle adapter loading Light Control configuration during NestJS module initialization
- * and replaying persisted PENDING Toggle Light Commands and Adjust Light Intensity Commands once
- * application bootstrap begins.
+ * Driving lifecycle adapter loading Light Control configuration during NestJS module initialization,
+ * starting initial/periodic Light State Synchronization, and sequentially replaying persisted PENDING
+ * Toggle Light Commands and Adjust Light Intensity Commands once application bootstrap begins.
  */
 @Injectable()
 export class LightControlStartupAdapter
@@ -36,6 +38,8 @@ export class LightControlStartupAdapter
     private readonly replayPendingToggleLightCommandsUseCase: ReplayPendingToggleLightCommandsUseCase,
     @Inject(REPLAY_PENDING_ADJUST_LIGHT_INTENSITY_COMMANDS_USE_CASE)
     private readonly replayPendingAdjustLightIntensityCommandsUseCase: ReplayPendingAdjustLightIntensityCommandsUseCase,
+    @Optional()
+    private readonly lightStateSynchronizationSchedulerAdapter?: LightStateSynchronizationSchedulerAdapter,
   ) {}
 
   public async onModuleInit(): Promise<void> {
@@ -46,6 +50,22 @@ export class LightControlStartupAdapter
   }
 
   public async onApplicationBootstrap(): Promise<void> {
+    if (this.lightStateSynchronizationSchedulerAdapter !== undefined) {
+      try {
+        await this.lightStateSynchronizationSchedulerAdapter.start();
+      } catch (error: unknown) {
+        const detail =
+          error instanceof Error
+            ? error.message
+            : typeof error === 'string'
+              ? error
+              : 'Unknown error';
+        this.logger.error(
+          `Failed to start Light State Synchronization scheduler: ${detail}`,
+        );
+      }
+    }
+
     const replayedToggle =
       await this.replayPendingToggleLightCommandsUseCase.execute();
     if (replayedToggle.replayedCommandIds.length > 0) {

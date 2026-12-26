@@ -17,13 +17,17 @@ import { CommandStoredEvent } from '../../src/domain/model/shared/command-stored
 import type { LightId } from '../../src/domain/model/shared/light-id.vo';
 import type { LightState } from '../../src/domain/model/shared/light-state.vo';
 import { LightToggledEvent } from '../../src/domain/model/shared/light-toggled.event';
+import type { MappedLightStatesSynchronizedEvent } from '../../src/domain/model/shared/mapped-light-states-synchronized.event';
 import type { LoadLightControlConfigurationUseCase } from '../../src/ports/in/light-control/load-light-control-configuration.use-case';
 import type { ReceiveMidiInputUseCase } from '../../src/ports/in/light-control/receive-midi-input.use-case';
 import type { ReplayPendingAdjustLightIntensityCommandsUseCase } from '../../src/ports/in/light-control/replay-pending-adjust-light-intensity-commands.use-case';
 import type { ReplayPendingToggleLightCommandsUseCase } from '../../src/ports/in/light-control/replay-pending-toggle-light-commands.use-case';
 import type { SubmitAdjustLightIntensityCommandUseCase } from '../../src/ports/in/light-control/submit-adjust-light-intensity-command.use-case';
 import type { SubmitToggleLightCommandUseCase } from '../../src/ports/in/light-control/submit-toggle-light-command.use-case';
+import type { SynchronizeMappedLightStatesUseCase } from '../../src/ports/in/light-control/synchronize-mapped-light-states.use-case';
+import type { GetPanelLedConfigurationUseCase } from '../../src/ports/in/midi-panel-feedback/get-panel-led-configuration.use-case';
 import type { LoadPanelLedConfigurationUseCase } from '../../src/ports/in/midi-panel-feedback/load-panel-led-configuration.use-case';
+import type { LoggerPort } from '../../src/ports/out/shared/logger.port';
 import {
   type ButtonMappingFixtureEntry,
   type LightCatalogFixtureEntry,
@@ -58,15 +62,44 @@ export interface LightControlTestHarnessOptions {
  * a wire-level Philips Hue Bridge HTTP stub, and the shared production pure-TS wiring builder
  * (`createLightControlGraph`) with zero duplicated wiring and zero code mocking.
  */
+class ObservingConsoleLogger implements LoggerPort {
+  private readonly delegate = new ConsoleLoggerAdapter();
+  private readonly _warnings: string[] = [];
+
+  public get recordedWarnings(): ReadonlyArray<string> {
+    return [...this._warnings];
+  }
+
+  public clearRecordedWarnings(): void {
+    this._warnings.length = 0;
+  }
+
+  public info(message: string): void {
+    this.delegate.info(message);
+  }
+
+  public warn(message: string): void {
+    this._warnings.push(message);
+    this.delegate.warn(message);
+  }
+
+  public error(message: string): void {
+    this.delegate.error(message);
+  }
+}
+
 export class LightControlTestHarness {
   public readonly workspace: TempLightControlWorkspace;
   public readonly hueApplicationKey: string;
   public readonly hueBridgeStub: HueBridgeHttpStub;
 
   private _intensityConfigOverrides: IntensityControlConfigOverrides;
+  private readonly _logger: ObservingConsoleLogger;
   private readonly _eventBus: InProcessAsyncEventBusAdapter;
   private readonly _clock: SystemClockAdapter;
   private readonly _graph: LightControlGraph;
+  private readonly _synchronizedEvents: MappedLightStatesSynchronizedEvent[] =
+    [];
 
   private constructor(
     workspace: TempLightControlWorkspace,
@@ -79,10 +112,16 @@ export class LightControlTestHarness {
     this.hueApplicationKey = hueApplicationKey;
     this._intensityConfigOverrides = { ...intensityConfigOverrides };
 
-    const logger = new ConsoleLoggerAdapter();
+    this._logger = new ObservingConsoleLogger();
     this._clock = new SystemClockAdapter();
     const commandIdGenerator = new UuidCommandIdGeneratorAdapter();
-    this._eventBus = new InProcessAsyncEventBusAdapter(logger);
+    this._eventBus = new InProcessAsyncEventBusAdapter(this._logger);
+    this._eventBus.subscribe<MappedLightStatesSynchronizedEvent>(
+      'MAPPED_LIGHT_STATES_SYNCHRONIZED',
+      (event) => {
+        this._synchronizedEvents.push(event);
+      },
+    );
 
     this._graph = createLightControlGraph({
       lightCatalogFilePath: this.workspace.lightCatalogFilePath,
@@ -109,7 +148,7 @@ export class LightControlTestHarness {
       eventBus: this._eventBus,
       clock: this._clock,
       commandIdGenerator,
-      logger,
+      logger: this._logger,
     });
   }
 
@@ -203,6 +242,26 @@ export class LightControlTestHarness {
 
   public get replayPendingAdjustLightIntensityCommandsUseCase(): ReplayPendingAdjustLightIntensityCommandsUseCase {
     return this._graph.replayPendingAdjustLightIntensityCommandsUseCase;
+  }
+
+  public get synchronizeMappedLightStatesUseCase(): SynchronizeMappedLightStatesUseCase {
+    return this._graph.synchronizeMappedLightStatesUseCase;
+  }
+
+  public get synchronizedEvents(): ReadonlyArray<MappedLightStatesSynchronizedEvent> {
+    return [...this._synchronizedEvents];
+  }
+
+  public clearSynchronizedEvents(): void {
+    this._synchronizedEvents.length = 0;
+  }
+
+  public get recordedWarnings(): ReadonlyArray<string> {
+    return this._logger.recordedWarnings;
+  }
+
+  public clearRecordedWarnings(): void {
+    this._logger.clearRecordedWarnings();
   }
 
   /**
@@ -320,6 +379,7 @@ export interface PanelLedConfigOverrides {
   readonly readLedOffVelocity?: () => string | undefined;
   readonly readTargetOutputDeviceFilter?: () => string | undefined;
   readonly readSelfEchoSuppressionMs?: () => string | undefined;
+  readonly readLightStateSyncIntervalSeconds?: () => string | undefined;
 }
 
 export interface RedispatchLightToggledEventInput {
@@ -340,6 +400,7 @@ export interface MidiPanelFeedbackTestHarnessOptions {
   readonly readLedOffVelocity?: () => string | undefined;
   readonly readTargetOutputDeviceFilter?: () => string | undefined;
   readonly readSelfEchoSuppressionMs?: () => string | undefined;
+  readonly readLightStateSyncIntervalSeconds?: () => string | undefined;
   readonly midiOutputEnabled?: boolean;
   readonly midiOutputPortNamePrefix?: string;
 }
@@ -359,6 +420,7 @@ export class MidiPanelFeedbackTestHarness {
   private _intensityConfigOverrides: IntensityControlConfigOverrides;
   private _panelLedConfigOverrides: PanelLedConfigOverrides;
   private _hasExplicitTargetOutputDeviceFilterOverride: boolean;
+  private readonly _logger: ObservingConsoleLogger;
   private readonly _eventBus: InProcessAsyncEventBusAdapter;
   private readonly _clock: SystemClockAdapter;
   private readonly _midiPanelFeedbackGraph: MidiPanelFeedbackGraph;
@@ -384,10 +446,10 @@ export class MidiPanelFeedbackTestHarness {
     this._hasExplicitTargetOutputDeviceFilterOverride =
       hasExplicitTargetOutputDeviceFilterOverride;
 
-    const logger = new ConsoleLoggerAdapter();
+    this._logger = new ObservingConsoleLogger();
     this._clock = new SystemClockAdapter();
     const commandIdGenerator = new UuidCommandIdGeneratorAdapter();
-    this._eventBus = new InProcessAsyncEventBusAdapter(logger);
+    this._eventBus = new InProcessAsyncEventBusAdapter(this._logger);
 
     this._midiPanelFeedbackGraph = createMidiPanelFeedbackGraph({
       configSource: {
@@ -408,12 +470,14 @@ export class MidiPanelFeedbackTestHarness {
         },
         readSelfEchoSuppressionMs: () =>
           this._panelLedConfigOverrides.readSelfEchoSuppressionMs?.(),
+        readLightStateSyncIntervalSeconds: () =>
+          this._panelLedConfigOverrides.readLightStateSyncIntervalSeconds?.(),
       },
       midiOutputEnabled: this.midiOutputEnabled,
       portNamePrefix: this.midiOutputPortNamePrefix,
       eventBus: this._eventBus,
       clock: this._clock,
-      logger,
+      logger: this._logger,
     });
 
     this._lightControlGraph = createLightControlGraph({
@@ -441,7 +505,7 @@ export class MidiPanelFeedbackTestHarness {
       eventBus: this._eventBus,
       clock: this._clock,
       commandIdGenerator,
-      logger,
+      logger: this._logger,
       midiEchoSuppressionPort:
         this._midiPanelFeedbackGraph.midiEchoSuppressionPort,
     });
@@ -489,6 +553,8 @@ export class MidiPanelFeedbackTestHarness {
         readLedOffVelocity: options.readLedOffVelocity,
         readTargetOutputDeviceFilter: options.readTargetOutputDeviceFilter,
         readSelfEchoSuppressionMs: options.readSelfEchoSuppressionMs,
+        readLightStateSyncIntervalSeconds:
+          options.readLightStateSyncIntervalSeconds,
       },
       hasExplicitTargetOutputDeviceFilterOverride,
       midiOutputEnabled,
@@ -536,6 +602,14 @@ export class MidiPanelFeedbackTestHarness {
     return this._midiPanelFeedbackGraph.loadPanelLedConfigurationUseCase;
   }
 
+  public get getPanelLedConfigurationUseCase(): GetPanelLedConfigurationUseCase {
+    return this._midiPanelFeedbackGraph.getPanelLedConfigurationUseCase;
+  }
+
+  public get synchronizeMappedLightStatesUseCase(): SynchronizeMappedLightStatesUseCase {
+    return this._lightControlGraph.synchronizeMappedLightStatesUseCase;
+  }
+
   public get receiveMidiInputUseCase(): ReceiveMidiInputUseCase {
     return this._lightControlGraph.receiveMidiInputUseCase;
   }
@@ -563,6 +637,14 @@ export class MidiPanelFeedbackTestHarness {
 
   public closeMidiOutputPorts(): void {
     this._midiPanelFeedbackGraph.closePorts();
+  }
+
+  public get recordedWarnings(): ReadonlyArray<string> {
+    return this._logger.recordedWarnings;
+  }
+
+  public clearRecordedWarnings(): void {
+    this._logger.clearRecordedWarnings();
   }
 
   public async getActiveLightSnapshot(): Promise<ActiveLightSnapshot> {

@@ -4,42 +4,29 @@
 
 ## Current Status
 
-- **Phase / Task**: `Phase 4 — Slice 16 (Tasks 16.1 & 16.2: modular test/support/, capability-scoped test/ports/in/light-control/, split test/architecture/)`
+- **Phase / Task**: `Phase 4 — Slice 17 (Tasks 17.1 & 17.2: shared Light State Synchronization contracts, ActiveLight revision-guarded synchronization, atomic ActiveLightRepository.update, and SynchronizeMappedLightStatesUseCase)`
 - **Iteration**: `1/3`
 - **Verdict**: `PASS`
 - **Reviewed Artifacts**:
-  - `project.md`
-  - `docs/glossary.md`
-  - `package.json`
-  - `tsconfig.json`
-  - `src/api/midi-server-api.yaml`
-  - `docs/api-examples.md`
-  - `src/composition/light-control.wiring.ts`
-  - `src/composition/light-control.module.ts`
   - `.kiro/specs/light-control/requirements.md`
   - `.kiro/specs/light-control/design.md`
   - `.kiro/specs/light-control/tasks.md`
-  - `.kiro/specs/light-control/review.md`
-  - `test/architecture/ts-module-graph.ts`
-  - `test/architecture/hexagonal-dependencies.spec.ts`
-  - `test/architecture/testing-conventions.spec.ts`
-  - `test/support/polling.ts`
-  - `test/support/fixtures.ts`
-  - `test/support/wiring.ts`
+  - `docs/glossary.md`
+  - `src/domain/model/shared/light-state-synchronization-phase.vo.ts`
+  - `src/domain/model/shared/mapped-light-state-observation.vo.ts`
+  - `src/domain/model/shared/mapped-light-states-synchronized.event.ts`
+  - `src/domain/model/light-control/active-light.aggregate.ts`
+  - `src/ports/in/light-control/synchronize-mapped-light-states.use-case.ts`
+  - `src/ports/out/light-control/active-light.repository.ts`
+  - `src/adapters/out/persistence/in-memory-active-light.repository.ts`
+  - `src/application/light-control/toggle-light-command.async-handler.ts`
+  - `src/application/light-control/synchronize-mapped-light-states.service.ts`
+  - `src/composition/light-control.wiring.ts`
+  - `src/composition/light-control.module.ts`
   - `test/support/hue-bridge-http-stub.ts`
-  - `test/support/midi-panel-feedback-test-support.ts`
-  - `test/support/midi-virtual-device-stub.ts`
-  - `test/adapters/in/rest/light-control.controller.spec.ts`
-  - `test/adapters/in/midi/midi-hardware-input.adapter.spec.ts`
-  - `test/adapters/in/lifecycle/midi-panel-feedback.spec.ts`
-  - `test/ports/in/light-control/load-light-control-configuration.use-case.spec.ts`
-  - `test/ports/in/light-control/receive-midi-input.use-case.spec.ts`
-  - `test/ports/in/light-control/submit-toggle-light-command.use-case.spec.ts`
-  - `test/ports/in/light-control/replay-pending-toggle-light-commands.use-case.spec.ts`
-  - `test/ports/in/light-control/submit-adjust-light-intensity-command.use-case.spec.ts`
-  - `test/ports/in/light-control/replay-pending-adjust-light-intensity-commands.use-case.spec.ts`
-  - `test/ports/in/load-panel-led-configuration.use-case.spec.ts`
-  - `test/ports/in/midi-panel-feedback.spec.ts`
+  - `test/support/wiring.ts`
+  - `test/architecture/testing-conventions.spec.ts`
+  - `test/ports/in/light-control/synchronize-mapped-light-states.use-case.spec.ts`
 
 ## Static Compliance Checklist
 
@@ -102,3 +89,13 @@ None.
 | `Slice 14 (Tasks 14.1 & 14.2)` | `1/3` | `PASS` | Adversarial static audit passed with zero blocking findings: `src/application/shared/` (`acceptAndPublishCommand`, snapshot-before-publish `replayAllPendingCommands`, `IdempotentCommandRunner`) and `src/application/light-control/` (6 1-to-1 services + 2 async handlers using `LoggerPort` and shared `MidiEchoSuppressionPort`) enforce subdomain isolation and eliminate duplicated pipeline plumbing; `ConsoleLoggerAdapter`, relocated `src/adapters/out/config/` loaders, `JsonFileCommandStore` + both refactored JSON command repositories, generic `InProcessAsyncEventBusAdapter` (single `setImmediate` boundary, `LoggerPort` error logging), and `HueBridgeHttpAdapter` (`LoggerPort`) all comply with `design.md` and hexagonal/DDD/command-handling rules; `test/architecture/architecture.spec.ts` adds non-vacuous Slice 14 application-subdomain, technical-role, and logging-purity assertions with exact bounded interim `midi-panel-feedback` allowlists. |
 | `Slice 15 (Tasks 15.1 & 15.2)` | `1/3` | `PASS` | Adversarial static audit passed with zero blocking findings: `src/composition/{tokens,env.helpers,shared-infrastructure.module,light-control.wiring,light-control.module}.ts` cleanly split wiring outside the 4 layers with strictly active DI `Symbol` tokens, pure-TS zero-`@nestjs/*` `createLightControlGraph(...)` subscribing both async handlers via generic `eventBus.subscribe('COMMAND_STORED', ...)`, and dynamic `LightControlModule.register({ imports })` with optional `MIDI_ECHO_SUPPRESSION_PORT`; thin `src/app.module.ts` shares the singleton `InMemoryMidiSelfEchoRegistry` cleanly across NestJS DI boundaries via interim `MidiEchoSuppressionBridgeModule` (`useExisting`) with zero circular imports or direct Light Control application/config/Hue imports; `test/architecture/architecture.spec.ts` enforces `COMPOSITION_ROOT` classification, 4-layer composition-root isolation, pure-TS wiring, and thin `AppModule` checks with zero weakened tests. |
 | `Slice 16 (Tasks 16.1 & 16.2 — Final Reorganization Audit)` | `1/3` | `PASS` | Final adversarial static audit passed with zero blocking findings: confirmed deletion of `test/architecture/architecture.spec.ts`, `test/ports/in/inbound-port-test-support.ts`, and all 6 flat Light Control inbound specs; `test/architecture/{ts-module-graph.ts,hexagonal-dependencies.spec.ts,testing-conventions.spec.ts}` enforce all 8 dependency and 6 testing-convention rule groups with exact bounded interim `midi-panel-feedback` allowlists (13 flat files, 4 `ports/out` `Symbol` files, 2 persistence-role files, 3 raw `console.*` files, and the `midi-panel-feedback.spec.ts` basename pair); `test/support/{polling.ts,fixtures.ts,wiring.ts}` modularize test support with strictly Light Control-only `LightControlTestHarness` reusing `createLightControlGraph(...)` from `src/composition/light-control.wiring.ts`, while `test/support/midi-panel-feedback-test-support.ts` isolates interim `midi-panel-feedback` wiring; `test/adapters/in/rest/light-control.controller.spec.ts` adds the standalone `LightControlModule.register()` + `ConfigModule.forRoot({ isGlobal: true })` real-HTTP DI test verifying optional `MIDI_ECHO_SUPPRESSION_PORT` resolves cleanly to `undefined`; all 49 EARS (`1.1`–`9.10`) assertions preserved intact with zero mocks, zero fixed sleeps, and zero sensitive-file or OpenAPI/API-example drift. |
+| `Phase 1 Update: requirements.md (Periodic Light State Synchronization Active Light Tracking)` | `1/3` | `FAIL` | Preflight, problem-space purity, stable EARS IDs (`1.1`–`9.10` preserved; `6.4`–`6.5` added with blank lines), single-owner Active Light boundary, and `docs/glossary.md` alignment passed, but 1 blocking finding (`R-1`, owner: `Specifier`) requires fixing `6.5`: `first observed Light State` contradicts `6.4` when initial sync fails before a Toggle Light Command sets last known state `OFF`, and cycle-level `leave the currently tracked Active Light unchanged` conflicts with `6.4` during mixed-outcome cycles. |
+| `Phase 1 Update: requirements.md (Periodic Light State Synchronization Active Light Tracking)` | `2/3` | `PASS` | Prior blocking finding `R-1` resolved cleanly (`6.5` scoped per-light via `on account of that Hue Light` and aligned on `no prior last known Light State` across observations and completed Toggle Light Commands without conflicting with `6.4`); preflight, stable EARS IDs (`1.1`–`9.10`), problem-space purity, single-owner boundary, and `docs/glossary.md` alignment passed with zero blocking findings. |
+| `Phase 2 Update: design.md (Periodic Light State Synchronization)` | `1/3` | `FAIL` | Hexagonal/DDD boundaries, `SynchronizeMappedLightStatesUseCase`, `MappedLightStatesSynchronizedEvent`, and REST test compatibility are solid, but 3 blocking findings require `Architect` fixes: `R-1` (concurrent `OnApplicationBootstrap` race between `INITIAL` sync and pending-command replay), `R-2` (steady-state `PERIODIC` sync vs `ToggleLightCommandAsyncHandler` stale-observation overwrite and non-atomic `ActiveLightRepository` read-modify-write), and `R-3` (stale interim allowlists, 6-port count, `MidiEchoSuppressionBridgeModule`, and file-deletion contradictions in `Testing Strategy`/`Scoped Reorganization Plan`/`Build & Compatibility Notes`). |
+| `Phase 2 Update: design.md (Periodic Light State Synchronization)` | `2/3` | `PASS` | Re-audit verified full resolution of prior blocking findings `R-1` (sequential `LightControlStartupAdapter.onApplicationBootstrap()` awaiting `LightStateSynchronizationSchedulerAdapter.start()` strictly before pending-command replay), `R-2` (atomic serialized `ActiveLightRepository.update(...)` + pure monotonic `lightToggleRevisions` staleness filtering in `ActiveLight.recordSynchronizedLightStates(...)` and `SynchronizeMappedLightStatesService`), and `R-3` (7 inbound ports, zero stale allowlists/bridge-module/deletion references), plus `MAX_INTERVAL_MS` clamping; full Phase 2 static compliance verified with zero blocking findings. |
+| `Phase 3 Update: tasks.md (Periodic Light State Synchronization)` | `1/3` | `PASS` | Completed `[x]` Slices 1–16 remain untouched; appended Slice 17 (`17.1`–`17.2`) delivers 100% EARS `6.4`–`6.5` coverage, strict Red-before-Green ordering with zero premature behavior, build/test-green compliance with `hexagonal-dependencies.spec.ts` and `testing-conventions.spec.ts` (1-to-1 `SynchronizeMappedLightStatesUseCase` -> service + `test/ports/in/light-control/synchronize-mapped-light-states.use-case.spec.ts`, `'recordSynchronizedLightStates'` in `FORBIDDEN_DOMAIN_BEHAVIOR_METHODS`), zero file deletions, zero sensitive-file/OpenAPI changes, and zero `midi-panel-feedback` coupling on `ToggleLightCommandAsyncHandler`. |
+| `Slice 17 (Tasks 17.1 & 17.2)` | `1/3` | `PASS` | Full adversarial static audit passed with zero blocking findings and zero non-blocking notes: shared pure TS contracts (`LightStateSynchronizationPhase`, `MappedLightStateObservation`, `MappedLightStatesSynchronizedEvent`), pure revision-guarded `ActiveLight.recordSynchronizedLightStates` + atomic serialized `ActiveLightRepository.update<T>`, decoupled `ToggleLightCommandAsyncHandler`, overlap-guarded `SynchronizeMappedLightStatesService` with per-light Hue HTTP failure isolation, modular wiring/exports, `'recordSynchronizedLightStates'` added to `FORBIDDEN_DOMAIN_BEHAVIOR_METHODS`, and 10 inbound-port behavioral tests covering EARS `6.4`–`6.5` (including concurrent `holdNextGet` staleness protection) with zero mocks and zero fixed sleeps. |
+| `Phase 1 Update: requirements.md (Light Reachability)` | `1/3` | `PASS` | Audited `docs/glossary.md` and updated `requirements.md` (`6.4`, `6.5`, `6.6`); Active Light reachability transition rules, stable IDs, glossary alignment, and cross-spec ownership compliant with zero blocking findings. |
+| `Phase 2 Update: design.md (Light Reachability & Observed Light State)` | `1/3` | `PASS` | Audited `light-control/design.md` against EARS `6.4`–`6.6`, `docs/glossary.md`, and DDD/Hexagonal/testing rules; pure `LightReachability`/`HueLightStateReading` VOs, Zigbee CLIP v2 ACL confined to `adapters/out/hue` with one-per-cycle bulk vs per-light absent-reachability `LoggerPort` warnings, revision-guarded `ActiveLight` transitions, wire-level `HueBridgeHttpStub` extensions, `startupCalls` `4 -> 5` sync, and `FORBIDDEN_DOMAIN_BEHAVIOR_METHODS` update passed with zero blocking findings. |
+| `Phase 3 Update: tasks.md (Light Reachability & Observed Light State)` | `1/3` | `PASS` | Completed `[x]` Slices 1–17 untouched; appended Slice 18 (`18.1`–`18.2`) delivers 100% EARS `6.4`–`6.6` coverage, strict cross-capability Red-before-Green ordering (`18.1 -> 12.1 -> 18.2 -> 12.2`) with zero premature behavior, full alignment with `design.md` and `test/architecture/{hexagonal-dependencies,testing-conventions}.spec.ts` (including `'resolveObservedLightState'`, wire-level `HueBridgeHttpStub` `/zigbee_connectivity`, `ConsoleLoggerAdapter`-forwarding warning observer, and `startupCalls` `4 -> 5`), zero file deletions, and zero sensitive-file/OpenAPI changes. |
+| `Slice 18 (Tasks 18.1 & 18.2 — Final Light Reachability Audit)` | `1/3` | `PASS` | Final adversarial static audit passed with zero blocking findings: pure `LightReachability`/`HueLightStateReading`/`InvalidLightReachabilityError` domain contracts, Zigbee CLIP v2 ACL confined to `adapters/out/hue` with one-per-cycle bulk vs per-light absent-reachability `LoggerPort` warnings, `SynchronizeMappedLightStatesService` Observed Light State resolution, wire-level `HueBridgeHttpStub` `/zigbee_connectivity` + `ConsoleLoggerAdapter`-forwarding warning observer, `'resolveObservedLightState'` in `FORBIDDEN_DOMAIN_BEHAVIOR_METHODS`, and full EARS `6.4`–`6.6` + real-`AppModule` `startupCalls` (`5`) coverage with zero mocks and zero fixed sleeps. |

@@ -18,6 +18,7 @@ import { ReplayPendingAdjustLightIntensityCommandsService } from '../application
 import { ReplayPendingToggleLightCommandsService } from '../application/light-control/replay-pending-toggle-light-commands.service';
 import { SubmitAdjustLightIntensityCommandService } from '../application/light-control/submit-adjust-light-intensity-command.service';
 import { SubmitToggleLightCommandService } from '../application/light-control/submit-toggle-light-command.service';
+import { SynchronizeMappedLightStatesService } from '../application/light-control/synchronize-mapped-light-states.service';
 import { ToggleLightCommandAsyncHandler } from '../application/light-control/toggle-light-command.async-handler';
 import type { CommandStoredEvent } from '../domain/model/shared/command-stored.event';
 import { ButtonMappingResolver } from '../domain/services/light-control/button-mapping-resolver.service';
@@ -28,6 +29,7 @@ import type { ReplayPendingAdjustLightIntensityCommandsUseCase } from '../ports/
 import type { ReplayPendingToggleLightCommandsUseCase } from '../ports/in/light-control/replay-pending-toggle-light-commands.use-case';
 import type { SubmitAdjustLightIntensityCommandUseCase } from '../ports/in/light-control/submit-adjust-light-intensity-command.use-case';
 import type { SubmitToggleLightCommandUseCase } from '../ports/in/light-control/submit-toggle-light-command.use-case';
+import type { SynchronizeMappedLightStatesUseCase } from '../ports/in/light-control/synchronize-mapped-light-states.use-case';
 import type { ActiveLightRepository } from '../ports/out/light-control/active-light.repository';
 import type { AdjustLightIntensityCommandRepository } from '../ports/out/light-control/adjust-light-intensity-command.repository';
 import type { LightCatalogRepository } from '../ports/out/light-control/light-catalog.repository';
@@ -58,6 +60,7 @@ export interface LightControlGraph {
   readonly replayPendingToggleLightCommandsUseCase: ReplayPendingToggleLightCommandsUseCase;
   readonly submitAdjustLightIntensityCommandUseCase: SubmitAdjustLightIntensityCommandUseCase;
   readonly replayPendingAdjustLightIntensityCommandsUseCase: ReplayPendingAdjustLightIntensityCommandsUseCase;
+  readonly synchronizeMappedLightStatesUseCase: SynchronizeMappedLightStatesUseCase;
   readonly lightCatalogRepository: LightCatalogRepository;
   readonly activeLightRepository: ActiveLightRepository;
   readonly toggleLightCommandRepository: ToggleLightCommandRepository;
@@ -177,6 +180,15 @@ export function createLightControlGraph(
       options.eventBus,
       options.clock,
     );
+  const synchronizeMappedLightStatesUseCase =
+    new SynchronizeMappedLightStatesService(
+      lightCatalogRepository,
+      activeLightRepository,
+      hueBridgeAdapter,
+      options.eventBus,
+      options.clock,
+      options.logger,
+    );
 
   return {
     loadLightControlConfigurationUseCase,
@@ -185,6 +197,7 @@ export function createLightControlGraph(
     replayPendingToggleLightCommandsUseCase,
     submitAdjustLightIntensityCommandUseCase,
     replayPendingAdjustLightIntensityCommandsUseCase,
+    synchronizeMappedLightStatesUseCase,
     lightCatalogRepository,
     activeLightRepository,
     toggleLightCommandRepository,

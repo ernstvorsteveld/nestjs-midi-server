@@ -609,4 +609,243 @@ describe('LoadPanelLedConfigurationUseCase (Inbound Port)', () => {
       expect(configuration.selfEchoSuppressionWindow.milliseconds).toBe(250);
     });
   });
+
+  describe('Light State Synchronization Interval loading (EARS 1.7)', () => {
+    it('defaults Light State Synchronization Interval to 10 seconds when omitted (EARS 1.7)', async () => {
+      const testSupport = requireSupport();
+
+      const configuration =
+        await testSupport.loadPanelLedConfigurationUseCase.execute();
+
+      expect(configuration.lightStateSynchronizationInterval.seconds).toBe(10);
+      expect(configuration.lightStateSynchronizationInterval.milliseconds).toBe(
+        10_000,
+      );
+    });
+
+    it.each([
+      {
+        label: 'custom positive integer ("5")',
+        rawIntervalSeconds: '5',
+        expectedSeconds: 5,
+        expectedMilliseconds: 5_000,
+      },
+      {
+        label: 'trimmed positive integer (" 30 ")',
+        rawIntervalSeconds: ' 30 ',
+        expectedSeconds: 30,
+        expectedMilliseconds: 30_000,
+      },
+      {
+        label: 'zero disabling Light State Synchronization ("0")',
+        rawIntervalSeconds: '0',
+        expectedSeconds: 0,
+        expectedMilliseconds: 0,
+      },
+      {
+        label: 'trimmed zero disabling Light State Synchronization (" 0 ")',
+        rawIntervalSeconds: ' 0 ',
+        expectedSeconds: 0,
+        expectedMilliseconds: 0,
+      },
+    ])(
+      'loads configured Light State Synchronization Interval for $label (EARS 1.7)',
+      async ({ rawIntervalSeconds, expectedSeconds, expectedMilliseconds }) => {
+        const testSupport = requireSupport();
+        testSupport.setPanelLedConfigOverrides({
+          readLightStateSyncIntervalSeconds: () => rawIntervalSeconds,
+        });
+
+        const configuration =
+          await testSupport.loadPanelLedConfigurationUseCase.execute();
+
+        expect(configuration.lightStateSynchronizationInterval.seconds).toBe(
+          expectedSeconds,
+        );
+        expect(
+          configuration.lightStateSynchronizationInterval.milliseconds,
+        ).toBe(expectedMilliseconds);
+      },
+    );
+  });
+
+  describe('Light State Synchronization Interval independent fallback (EARS 1.8)', () => {
+    it.each<{
+      readonly label: string;
+      readonly overrides: PanelLedConfigOverrides;
+    }>([
+      {
+        label: 'omitted Light State Synchronization Interval reader',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+        },
+      },
+      {
+        label: 'missing Light State Synchronization Interval (undefined)',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => undefined,
+        },
+      },
+      {
+        label:
+          'unreadable Light State Synchronization Interval (throwing reader)',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => {
+            throw new Error(
+              'Light State Synchronization Interval configuration is unreadable',
+            );
+          },
+        },
+      },
+      {
+        label: 'empty string ("")',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => '',
+        },
+      },
+      {
+        label: 'whitespace-only string ("   ")',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => '   ',
+        },
+      },
+      {
+        label: 'decimal non-integer ("10.5")',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => '10.5',
+        },
+      },
+      {
+        label: 'non-numeric string ("abc")',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => 'abc',
+        },
+      },
+      {
+        label: 'hexadecimal string ("0x0a")',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => '0x0a',
+        },
+      },
+      {
+        label: 'scientific notation string ("1e1")',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => '1e1',
+        },
+      },
+      {
+        label: 'negative integer ("-1")',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => '-1',
+        },
+      },
+      {
+        label: 'seconds * 1000 overflow (Number.MAX_SAFE_INTEGER)',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () =>
+            String(Number.MAX_SAFE_INTEGER),
+        },
+      },
+      {
+        label: 'unsafe integer overflow ("99999999999999999999")',
+        overrides: {
+          readLedOnVelocity: () => '96',
+          readLedOffVelocity: () => '18',
+          readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+          readSelfEchoSuppressionMs: () => '400',
+          readLightStateSyncIntervalSeconds: () => '99999999999999999999',
+        },
+      },
+    ])(
+      'falls back to default Light State Synchronization Interval of 10 seconds without failing startup or overriding the other 4 valid settings on $label (EARS 1.8)',
+      async ({ overrides }) => {
+        const testSupport = requireSupport();
+        testSupport.setPanelLedConfigOverrides(overrides);
+
+        const configuration =
+          await testSupport.loadPanelLedConfigurationUseCase.execute();
+
+        expect(configuration.lightStateSynchronizationInterval.seconds).toBe(
+          10,
+        );
+        expect(
+          configuration.lightStateSynchronizationInterval.milliseconds,
+        ).toBe(10_000);
+        expect(configuration.ledOnVelocity.value).toBe(96);
+        expect(configuration.ledOffVelocity.value).toBe(18);
+        expect(configuration.targetOutputDeviceFilter?.value).toBe(
+          'Launchpad Mini',
+        );
+        expect(configuration.selfEchoSuppressionWindow.milliseconds).toBe(400);
+      },
+    );
+
+    it('preserves a valid Light State Synchronization Interval when other configuration settings fall back independently (EARS 1.2, 1.6, 1.7)', async () => {
+      const testSupport = requireSupport();
+      testSupport.setPanelLedConfigOverrides({
+        readLedOnVelocity: () => '999',
+        readLedOffVelocity: () => '14',
+        readTargetOutputDeviceFilter: () => 'Launchpad Mini',
+        readSelfEchoSuppressionMs: () => '-10',
+        readLightStateSyncIntervalSeconds: () => '25',
+      });
+
+      const configuration =
+        await testSupport.loadPanelLedConfigurationUseCase.execute();
+
+      expect(configuration.ledOnVelocity.value).toBe(127);
+      expect(configuration.ledOffVelocity.value).toBe(14);
+      expect(configuration.targetOutputDeviceFilter?.value).toBe(
+        'Launchpad Mini',
+      );
+      expect(configuration.selfEchoSuppressionWindow.milliseconds).toBe(250);
+      expect(configuration.lightStateSynchronizationInterval.seconds).toBe(25);
+      expect(configuration.lightStateSynchronizationInterval.milliseconds).toBe(
+        25_000,
+      );
+    });
+  });
 });

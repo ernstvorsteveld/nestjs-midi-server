@@ -8,6 +8,11 @@ export interface HueClipV2ErrorEntry {
   readonly description?: string;
 }
 
+export interface HueClipV2ResourceIdentifier {
+  readonly rid?: string;
+  readonly rtype?: string;
+}
+
 export interface HueClipV2LightOnState {
   readonly on: boolean;
 }
@@ -19,6 +24,7 @@ export interface HueClipV2DimmingState {
 
 export interface HueClipV2LightResource {
   readonly id?: string;
+  readonly owner?: HueClipV2ResourceIdentifier;
   readonly on?: HueClipV2LightOnState;
   readonly dimming?: HueClipV2DimmingState;
 }
@@ -26,6 +32,23 @@ export interface HueClipV2LightResource {
 export interface HueClipV2GetLightResponse {
   readonly errors?: ReadonlyArray<HueClipV2ErrorEntry>;
   readonly data?: ReadonlyArray<HueClipV2LightResource>;
+}
+
+export type HueClipV2ZigbeeConnectivityStatus =
+  | 'connected'
+  | 'disconnected'
+  | 'connectivity_issue'
+  | 'unidirectional_incoming';
+
+export interface HueClipV2ZigbeeConnectivityResource {
+  readonly id?: string;
+  readonly owner?: HueClipV2ResourceIdentifier;
+  readonly status?: HueClipV2ZigbeeConnectivityStatus;
+}
+
+export interface HueClipV2GetZigbeeConnectivityResponse {
+  readonly errors?: ReadonlyArray<HueClipV2ErrorEntry>;
+  readonly data?: ReadonlyArray<HueClipV2ZigbeeConnectivityResource>;
 }
 
 export interface HueClipV2UpdateLightRequest {

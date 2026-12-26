@@ -6,6 +6,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { APP_FILTER } from '@nestjs/core';
 import { LightControlStartupAdapter } from '../adapters/in/lifecycle/light-control-startup.adapter';
+import { LightStateSynchronizationSchedulerAdapter } from '../adapters/in/lifecycle/light-state-synchronization-scheduler.adapter';
 import { MidiHardwareInputAdapter } from '../adapters/in/midi/midi-hardware-input.adapter';
 import { MidiMessageDecoder } from '../adapters/in/midi/midi-message.decoder';
 import { LightControlRestController } from '../adapters/in/rest/light-control.controller';
@@ -35,6 +36,10 @@ import {
   SUBMIT_TOGGLE_LIGHT_COMMAND_USE_CASE,
   type SubmitToggleLightCommandUseCase,
 } from '../ports/in/light-control/submit-toggle-light-command.use-case';
+import {
+  SYNCHRONIZE_MAPPED_LIGHT_STATES_USE_CASE,
+  type SynchronizeMappedLightStatesUseCase,
+} from '../ports/in/light-control/synchronize-mapped-light-states.use-case';
 import type { ClockPort } from '../ports/out/shared/clock.port';
 import type { CommandIdGeneratorPort } from '../ports/out/shared/command-id-generator.port';
 import type { LoggerPort } from '../ports/out/shared/logger.port';
@@ -186,6 +191,15 @@ export class LightControlModule {
           ): ReplayPendingAdjustLightIntensityCommandsUseCase =>
             graph.replayPendingAdjustLightIntensityCommandsUseCase,
         },
+        {
+          provide: SYNCHRONIZE_MAPPED_LIGHT_STATES_USE_CASE,
+          inject: [LIGHT_CONTROL_GRAPH],
+          useFactory: (
+            graph: LightControlGraph,
+          ): SynchronizeMappedLightStatesUseCase =>
+            graph.synchronizeMappedLightStatesUseCase,
+        },
+        LightStateSynchronizationSchedulerAdapter,
         LightControlStartupAdapter,
         {
           provide: MidiMessageDecoder,
@@ -223,6 +237,7 @@ export class LightControlModule {
         REPLAY_PENDING_TOGGLE_LIGHT_COMMANDS_USE_CASE,
         SUBMIT_ADJUST_LIGHT_INTENSITY_COMMAND_USE_CASE,
         REPLAY_PENDING_ADJUST_LIGHT_INTENSITY_COMMANDS_USE_CASE,
+        SYNCHRONIZE_MAPPED_LIGHT_STATES_USE_CASE,
       ],
     };
   }

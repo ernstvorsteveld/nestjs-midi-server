@@ -37,6 +37,7 @@ const ISO_8601_TIMESTAMP_PATTERN =
 
 const MANAGED_ENV_KEYS = [
   'MIDI_ENABLED',
+  'MIDI_PANEL_LIGHT_STATE_SYNC_INTERVAL_SECONDS',
   'LIGHT_CATALOG_FILE_PATH',
   'BUTTON_MAPPINGS_FILE_PATH',
   'COMMAND_STORE_FILE_PATH',
@@ -54,6 +55,7 @@ interface BootApplicationOptions {
   readonly intensityIncreaseButtonId?: string;
   readonly intensityDecreaseButtonId?: string;
   readonly intensityStep?: string;
+  readonly midiPanelLightStateSyncIntervalSeconds?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -189,6 +191,8 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
   ): Promise<INestApplication<App>> => {
     const env = requirePaths();
     process.env.MIDI_ENABLED = 'false';
+    process.env.MIDI_PANEL_LIGHT_STATE_SYNC_INTERVAL_SECONDS =
+      options.midiPanelLightStateSyncIntervalSeconds ?? '0';
     process.env.LIGHT_CATALOG_FILE_PATH = env.lightCatalogFilePath;
     process.env.BUTTON_MAPPINGS_FILE_PATH = env.buttonMappingsFilePath;
     process.env.COMMAND_STORE_FILE_PATH = env.commandStoreFilePath;
@@ -222,8 +226,8 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
     }).compile();
 
     const nestApp: INestApplication<App> = moduleRef.createNestApplication();
-    await nestApp.init();
     app = nestApp;
+    await nestApp.init();
     return nestApp;
   };
 
@@ -909,6 +913,143 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
         .expect(404)
         .expect('Content-Type', /application\/json/);
       assertErrorResponsePayload(response.body, 'BUTTON_MAPPING_NOT_FOUND');
+    });
+
+    it('executes INITIAL Light State Synchronization strictly before replaying persisted PENDING ToggleLightCommands so replayed toggle ActiveLight and Hue state are never clobbered (EARS 1.7, 4.1, 4.6, 6.2, 6.5)', async () => {
+      const env = requirePaths();
+      await writeLightCatalogFixture([
+        {
+          id: 'hue-light-1',
+          name: 'Desk Lamp',
+          isOn: false,
+          dimming: { brightness: 50, min_dim_level: 5 },
+        },
+        {
+          id: 'hue-light-2',
+          name: 'Studio Ceiling',
+          isOn: true,
+          dimming: { brightness: 80 },
+        },
+      ]);
+      await writeButtonMappingsFixture([
+        { commandId: 64, name: 'Desk Lamp' },
+        { commandId: 65, name: 'Studio Ceiling' },
+      ]);
+      env.hueBridgeStub.setDimmableLight('hue-light-1', false, 50, {
+        name: 'Desk Lamp',
+        minDimLevel: 5,
+      });
+      env.hueBridgeStub.setDimmableLight('hue-light-2', true, 80, {
+        name: 'Studio Ceiling',
+      });
+
+      const pendingCommandId = '44444444-4444-4444-8444-444444444444';
+      const pendingCreatedAt = '2026-01-15T10:10:00.000Z';
+      await seedCommandStore([
+        {
+          commandId: pendingCommandId,
+          buttonId: 64,
+          createdAt: pendingCreatedAt,
+          status: CommandStatus.PENDING,
+        },
+      ]);
+
+      const nestApp = await bootApplication({
+        midiPanelLightStateSyncIntervalSeconds: '10',
+      });
+
+      const processedToggle = await waitForCondition(
+        async () => {
+          const persisted = await findPersistedCommand(pendingCommandId);
+          return persisted?.status === CommandStatus.PROCESSED
+            ? persisted
+            : undefined;
+        },
+        {
+          description: `startup-replayed toggle command ${pendingCommandId} to reach PROCESSED after INITIAL sync`,
+        },
+      );
+
+      expect(processedToggle.commandId).toBe(pendingCommandId);
+      expect(processedToggle.buttonId).toBe(64);
+      expect(processedToggle.createdAt).toBe(pendingCreatedAt);
+      expect(processedToggle.status).toBe(CommandStatus.PROCESSED);
+      assertValidIsoTimestamp(processedToggle.processedAt);
+      expect(processedToggle.failedAt).toBeUndefined();
+      expect(processedToggle.failureReason).toBeUndefined();
+
+      expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(true);
+      expect(env.hueBridgeStub.getLightOnState('hue-light-2')).toBe(true);
+
+      const startupCalls = env.hueBridgeStub.getRecordedCalls();
+      expect(startupCalls).toHaveLength(5);
+      expect(startupCalls[0]).toMatchObject({
+        method: 'GET',
+        path: '/clip/v2/resource/zigbee_connectivity',
+        lightId: undefined,
+        applicationKey: hueApplicationKey,
+        statusCode: 200,
+      });
+      const initialSyncCalls = startupCalls.slice(1, 3);
+      expect(initialSyncCalls.every((call) => call.method === 'GET')).toBe(
+        true,
+      );
+      expect(
+        initialSyncCalls.every(
+          (call) =>
+            call.applicationKey === hueApplicationKey &&
+            call.statusCode === 200,
+        ),
+      ).toBe(true);
+      expect(initialSyncCalls.map((call) => call.lightId).sort()).toEqual([
+        'hue-light-1',
+        'hue-light-2',
+      ]);
+      expect(startupCalls[3]).toMatchObject({
+        method: 'GET',
+        lightId: 'hue-light-1',
+        path: '/clip/v2/resource/light/hue-light-1',
+        applicationKey: hueApplicationKey,
+        statusCode: 200,
+      });
+      expect(startupCalls[4]).toMatchObject({
+        method: 'PUT',
+        lightId: 'hue-light-1',
+        path: '/clip/v2/resource/light/hue-light-1',
+        applicationKey: hueApplicationKey,
+        requestBody: { on: { on: true } },
+        statusCode: 200,
+      });
+
+      const intensityResponse = await request(nestApp.getHttpServer())
+        .post('/midi/intensity')
+        .send({ direction: 'INCREASE' })
+        .expect(202)
+        .expect('Content-Type', /application\/json/);
+
+      const intensityAccepted = assertCommandAcceptedResponsePayload(
+        intensityResponse.body,
+      );
+
+      const processedIntensity = await waitForCondition(
+        async () => {
+          const persisted = await findPersistedIntensityCommand(
+            intensityAccepted.commandId,
+          );
+          return persisted?.status === CommandStatus.PROCESSED
+            ? persisted
+            : undefined;
+        },
+        {
+          description: `post-replay INCREASE command ${intensityAccepted.commandId} for hue-light-1 to reach PROCESSED`,
+        },
+      );
+
+      expect(processedIntensity.lightId).toBe('hue-light-1');
+      expect(processedIntensity.direction).toBe('INCREASE');
+      expect(processedIntensity.status).toBe(CommandStatus.PROCESSED);
+      expect(env.hueBridgeStub.getLightBrightness('hue-light-1')).toBe(60);
+      expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(true);
     });
   });
 

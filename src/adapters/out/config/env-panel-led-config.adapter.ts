@@ -1,4 +1,5 @@
 import { IndicatorVelocity } from '../../../domain/model/midi-panel-feedback/indicator-velocity.vo';
+import { LightStateSynchronizationInterval } from '../../../domain/model/midi-panel-feedback/light-state-synchronization-interval.vo';
 import { MidiOutputDeviceFilter } from '../../../domain/model/midi-panel-feedback/midi-output-device-filter.vo';
 import { SelfEchoSuppressionWindow } from '../../../domain/model/midi-panel-feedback/self-echo-suppression-window.vo';
 import type {
@@ -14,12 +15,14 @@ export interface EnvPanelLedConfigSource {
   readonly readLedOffVelocity?: () => string | undefined;
   readonly readTargetOutputDeviceFilter?: () => string | undefined;
   readonly readSelfEchoSuppressionMs?: () => string | undefined;
+  readonly readLightStateSyncIntervalSeconds?: () => string | undefined;
 }
 
 /**
  * Driven adapter parsing LED On Velocity, LED Off Velocity, optional Target MIDI Output Device
- * name filter, and Self-Echo Suppression Window from independent configuration readers with
- * safe fallback defaults (127 / 0 / undefined / 250 ms) without failing startup.
+ * name filter, Self-Echo Suppression Window, and Light State Synchronization Interval from
+ * independent configuration readers with safe fallback defaults (127 / 0 / undefined / 250 ms / 10 s)
+ * without failing startup.
  */
 export class EnvPanelLedConfigAdapter implements PanelLedConfigurationPort {
   public constructor(
@@ -46,12 +49,18 @@ export class EnvPanelLedConfigAdapter implements PanelLedConfigurationPort {
       this.configSource.readSelfEchoSuppressionMs,
       'MIDI_PANEL_SELF_ECHO_SUPPRESSION_MS',
     );
+    const lightStateSynchronizationInterval =
+      this.resolveLightStateSynchronizationInterval(
+        this.configSource.readLightStateSyncIntervalSeconds,
+        'MIDI_PANEL_LIGHT_STATE_SYNC_INTERVAL_SECONDS',
+      );
 
     return Promise.resolve({
       ledOnVelocity,
       ledOffVelocity,
       targetOutputDeviceFilter,
       selfEchoSuppressionWindow,
+      lightStateSynchronizationInterval,
     });
   }
 
@@ -185,6 +194,54 @@ export class EnvPanelLedConfigAdapter implements PanelLedConfigurationPort {
         error,
       );
       return defaultWindow;
+    }
+  }
+
+  private resolveLightStateSynchronizationInterval(
+    readRawValue: (() => string | undefined) | undefined,
+    fieldName: string,
+  ): LightStateSynchronizationInterval {
+    const defaultInterval = LightStateSynchronizationInterval.defaultInterval();
+    if (readRawValue === undefined) {
+      return defaultInterval;
+    }
+
+    let rawValue: string | undefined;
+    try {
+      rawValue = readRawValue();
+    } catch (error: unknown) {
+      this.logWarning(
+        `Failed to read ${fieldName}; falling back to default (${defaultInterval.seconds}s)`,
+        error,
+      );
+      return defaultInterval;
+    }
+
+    if (rawValue === undefined) {
+      return defaultInterval;
+    }
+
+    try {
+      if (typeof rawValue !== 'string') {
+        throw new Error(`${fieldName} must be a string`);
+      }
+      const trimmed = rawValue.trim();
+      if (trimmed.length === 0 || !BASE_10_INTEGER_PATTERN.test(trimmed)) {
+        throw new Error(
+          `${fieldName} must be a non-negative base-10 integer in seconds`,
+        );
+      }
+      const parsed = Number(trimmed);
+      if (parsed === 0) {
+        return LightStateSynchronizationInterval.disabled();
+      }
+      return LightStateSynchronizationInterval.create(parsed);
+    } catch (error: unknown) {
+      this.logWarning(
+        `Invalid ${fieldName} configuration; falling back to default (${defaultInterval.seconds}s)`,
+        error,
+      );
+      return defaultInterval;
     }
   }
 

@@ -3,6 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import { MidiPanelFeedbackStartupAdapter } from '../adapters/in/lifecycle/midi-panel-feedback-startup.adapter';
 import type { InProcessAsyncEventBusAdapter } from '../adapters/out/events/in-process-async-event-bus.adapter';
 import {
+  GET_PANEL_LED_CONFIGURATION_USE_CASE,
+  type GetPanelLedConfigurationUseCase,
+} from '../ports/in/midi-panel-feedback/get-panel-led-configuration.use-case';
+import {
   LOAD_PANEL_LED_CONFIGURATION_USE_CASE,
   type LoadPanelLedConfigurationUseCase,
 } from '../ports/in/midi-panel-feedback/load-panel-led-configuration.use-case';
@@ -51,6 +55,10 @@ import {
               configService.get<string>('MIDI_OUTPUT_PORT_NAME_PREFIX'),
             readSelfEchoSuppressionMs: () =>
               configService.get<string>('MIDI_PANEL_SELF_ECHO_SUPPRESSION_MS'),
+            readLightStateSyncIntervalSeconds: () =>
+              configService.get<string>(
+                'MIDI_PANEL_LIGHT_STATE_SYNC_INTERVAL_SECONDS',
+              ),
           },
           midiOutputEnabled: resolveMidiOutputEnabled(configService),
           eventBus,
@@ -67,6 +75,14 @@ import {
         graph.loadPanelLedConfigurationUseCase,
     },
     {
+      provide: GET_PANEL_LED_CONFIGURATION_USE_CASE,
+      inject: [MIDI_PANEL_FEEDBACK_GRAPH],
+      useFactory: (
+        graph: MidiPanelFeedbackGraph,
+      ): GetPanelLedConfigurationUseCase =>
+        graph.getPanelLedConfigurationUseCase,
+    },
+    {
       provide: MIDI_ECHO_SUPPRESSION_PORT,
       inject: [MIDI_PANEL_FEEDBACK_GRAPH],
       useFactory: (graph: MidiPanelFeedbackGraph): MidiEchoSuppressionPort =>
@@ -74,7 +90,11 @@ import {
     },
     MidiPanelFeedbackStartupAdapter,
   ],
-  exports: [LOAD_PANEL_LED_CONFIGURATION_USE_CASE, MIDI_ECHO_SUPPRESSION_PORT],
+  exports: [
+    LOAD_PANEL_LED_CONFIGURATION_USE_CASE,
+    GET_PANEL_LED_CONFIGURATION_USE_CASE,
+    MIDI_ECHO_SUPPRESSION_PORT,
+  ],
 })
 export class MidiPanelFeedbackModule implements OnModuleDestroy {
   public constructor(

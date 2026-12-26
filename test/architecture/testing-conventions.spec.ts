@@ -31,6 +31,8 @@ const FORBIDDEN_DOMAIN_BEHAVIOR_METHODS: ReadonlySet<string> = new Set([
   'resolveTriggeringButtonId',
   'calculateAdjustedIntensity',
   'recordLightToggled',
+  'recordSynchronizedLightStates',
+  'resolveObservedLightState',
   'hasSelection',
   'findIntensityDirectionByButtonId',
   'findLightById',

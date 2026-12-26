@@ -17,3 +17,9 @@ export class InvalidSelfEchoSuppressionWindowError extends DomainError {
     super('INVALID_SELF_ECHO_SUPPRESSION_WINDOW', message);
   }
 }
+
+export class InvalidLightStateSynchronizationIntervalError extends DomainError {
+  public constructor(message: string) {
+    super('INVALID_LIGHT_STATE_SYNCHRONIZATION_INTERVAL', message);
+  }
+}

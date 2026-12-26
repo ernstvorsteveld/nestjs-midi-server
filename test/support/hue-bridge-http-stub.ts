@@ -47,6 +47,21 @@ export interface SetStubLightOptions {
   readonly rawDimmingOverride?: unknown;
 }
 
+export type OmitLightReachabilityMode =
+  | 'MISSING_CONNECTIVITY_RECORD'
+  | 'MISSING_OWNER';
+
+export interface HeldHueGetGate {
+  readonly arrived: Promise<void>;
+  release(): void;
+}
+
+interface QueuedGetGate {
+  readonly onArrived: () => void;
+  readonly releasePromise: Promise<void>;
+  readonly release: () => void;
+}
+
 interface MutableStubLightDimming {
   brightness: number;
   readonly minDimLevel: number | undefined;
@@ -54,6 +69,7 @@ interface MutableStubLightDimming {
 
 interface StubLightRecord {
   readonly id: string;
+  readonly ownerId: string;
   readonly name: string;
   isOn: boolean;
   dimming: MutableStubLightDimming | undefined;
@@ -62,6 +78,8 @@ interface StubLightRecord {
 }
 
 const LIGHT_RESOURCE_PATH_PATTERN = /^\/clip\/v2\/resource\/light\/([^/]+)$/;
+const ZIGBEE_CONNECTIVITY_RESOURCE_PATH =
+  '/clip/v2/resource/zigbee_connectivity';
 
 /**
  * Wire-level Philips Hue Bridge CLIP v2 HTTP stub bound to 127.0.0.1:0 using Node stdlib node:http.
@@ -72,11 +90,20 @@ export class HueBridgeHttpStub {
   private server: Server | undefined;
   private boundBaseUrl: string | undefined;
   private readonly lights = new Map<string, StubLightRecord>();
+  private readonly reachabilityOverrides = new Map<string, string>();
+  private readonly omittedReachability = new Map<
+    string,
+    OmitLightReachabilityMode
+  >();
   private readonly recordedCalls: RecordedHueBridgeCall[] = [];
   private readonly stickyGetFailures = new Map<string, HueStubFailureMode>();
   private readonly stickyPutFailures = new Map<string, HueStubFailureMode>();
   private readonly queuedGetFailures = new Map<string, HueStubFailureMode[]>();
   private readonly queuedPutFailures = new Map<string, HueStubFailureMode[]>();
+  private stickyZigbeeConnectivityGetFailure: HueStubFailureMode | undefined;
+  private readonly queuedZigbeeConnectivityGetFailures: HueStubFailureMode[] =
+    [];
+  private readonly queuedGetGates = new Map<string, QueuedGetGate[]>();
   private readonly activeTimers = new Set<NodeJS.Timeout>();
   private getLatencyMs = 0;
   private putLatencyMs = 0;
@@ -126,6 +153,7 @@ export class HueBridgeHttpStub {
   }
 
   public async stop(): Promise<void> {
+    this.releaseAllGetGates();
     for (const timer of this.activeTimers) {
       clearTimeout(timer);
     }
@@ -163,6 +191,7 @@ export class HueBridgeHttpStub {
     ) {
       this.lights.set(lightId, {
         id: lightId,
+        ownerId: `device-${lightId}`,
         name: nameOrOptions ?? existing?.name ?? `Light ${lightId}`,
         isOn,
         dimming: undefined,
@@ -183,6 +212,7 @@ export class HueBridgeHttpStub {
 
     this.lights.set(lightId, {
       id: lightId,
+      ownerId: `device-${lightId}`,
       name: nameOrOptions.name ?? existing?.name ?? `Light ${lightId}`,
       isOn,
       dimming,
@@ -251,8 +281,23 @@ export class HueBridgeHttpStub {
     };
   }
 
+  public setLightReachability(lightId: string, status: string): void {
+    this.omittedReachability.delete(lightId);
+    this.reachabilityOverrides.set(lightId, status);
+  }
+
+  public omitLightReachability(
+    lightId: string,
+    mode: OmitLightReachabilityMode = 'MISSING_CONNECTIVITY_RECORD',
+  ): void {
+    this.reachabilityOverrides.delete(lightId);
+    this.omittedReachability.set(lightId, mode);
+  }
+
   public clearLights(): void {
     this.lights.clear();
+    this.reachabilityOverrides.clear();
+    this.omittedReachability.clear();
   }
 
   public setGetFailure(
@@ -295,11 +340,23 @@ export class HueBridgeHttpStub {
     this.queuedPutFailures.set(lightIdOrWildcard, queue);
   }
 
+  public failNextZigbeeConnectivityGet(failure: HueStubFailureMode): void {
+    this.queuedZigbeeConnectivityGetFailures.push(failure);
+  }
+
+  public setZigbeeConnectivityGetFailure(
+    failure: HueStubFailureMode | undefined,
+  ): void {
+    this.stickyZigbeeConnectivityGetFailure = failure;
+  }
+
   public clearFailures(): void {
     this.stickyGetFailures.clear();
     this.stickyPutFailures.clear();
     this.queuedGetFailures.clear();
     this.queuedPutFailures.clear();
+    this.stickyZigbeeConnectivityGetFailure = undefined;
+    this.queuedZigbeeConnectivityGetFailures.length = 0;
   }
 
   public setGetLatencyMs(latencyMs: number): void {
@@ -308,6 +365,33 @@ export class HueBridgeHttpStub {
 
   public setPutLatencyMs(latencyMs: number): void {
     this.putLatencyMs = Math.max(0, latencyMs);
+  }
+
+  public holdNextGet(lightId: string): HeldHueGetGate {
+    let onArrived: () => void = () => undefined;
+    const arrived = new Promise<void>((resolve) => {
+      onArrived = resolve;
+    });
+
+    let release: () => void = () => undefined;
+    const releasePromise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const queue = this.queuedGetGates.get(lightId) ?? [];
+    queue.push({ onArrived, releasePromise, release });
+    this.queuedGetGates.set(lightId, queue);
+
+    return { arrived, release };
+  }
+
+  public releaseAllGetGates(): void {
+    for (const queue of this.queuedGetGates.values()) {
+      for (const gate of queue) {
+        gate.release();
+      }
+    }
+    this.queuedGetGates.clear();
   }
 
   public getRecordedCalls(): ReadonlyArray<RecordedHueBridgeCall> {
@@ -320,11 +404,18 @@ export class HueBridgeHttpStub {
     return this.recordedCalls.filter((call) => call.lightId === lightId);
   }
 
+  public getZigbeeConnectivityCalls(): ReadonlyArray<RecordedHueBridgeCall> {
+    return this.recordedCalls.filter(
+      (call) => call.path === ZIGBEE_CONNECTIVITY_RESOURCE_PATH,
+    );
+  }
+
   public clearRecordedCalls(): void {
     this.recordedCalls.length = 0;
   }
 
   public reset(): void {
+    this.releaseAllGetGates();
     this.clearLights();
     this.clearFailures();
     this.clearRecordedCalls();
@@ -344,6 +435,17 @@ export class HueBridgeHttpStub {
     const rawHeader = req.headers['hue-application-key'];
     const applicationKey = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
     const requestBody = await this.readJsonBody(req);
+
+    if (pathOnly === ZIGBEE_CONNECTIVITY_RESOURCE_PATH && method === 'GET') {
+      await this.handleZigbeeConnectivityGet(
+        req,
+        res,
+        pathOnly,
+        applicationKey,
+        requestBody,
+      );
+      return;
+    }
 
     if (lightId === undefined || (method !== 'GET' && method !== 'PUT')) {
       this.recordCall({
@@ -436,6 +538,13 @@ export class HueBridgeHttpStub {
         type: 'light',
       };
 
+      if (this.omittedReachability.get(light.id) !== 'MISSING_OWNER') {
+        lightResource.owner = {
+          rid: light.ownerId,
+          rtype: 'device',
+        };
+      }
+
       if (light.hasRawDimmingOverride) {
         lightResource.dimming = light.rawDimmingOverride;
       } else if (light.dimming !== undefined) {
@@ -446,6 +555,20 @@ export class HueBridgeHttpStub {
           dimmingPayload.min_dim_level = light.dimming.minDimLevel;
         }
         lightResource.dimming = dimmingPayload;
+      }
+
+      const getGate = this.consumeGetGate(lightId);
+      if (getGate !== undefined) {
+        getGate.onArrived();
+        await getGate.releasePromise;
+        if (
+          this.server === undefined ||
+          res.destroyed ||
+          res.writableEnded ||
+          (req.socket?.destroyed ?? false)
+        ) {
+          return;
+        }
       }
 
       this.recordCall({
@@ -562,6 +685,18 @@ export class HueBridgeHttpStub {
     });
   }
 
+  private consumeGetGate(lightId: string): QueuedGetGate | undefined {
+    const queue = this.queuedGetGates.get(lightId);
+    if (queue === undefined || queue.length === 0) {
+      return undefined;
+    }
+    const nextGate = queue.shift();
+    if (queue.length === 0) {
+      this.queuedGetGates.delete(lightId);
+    }
+    return nextGate;
+  }
+
   private consumeFailure(
     method: 'GET' | 'PUT',
     lightId: string,
@@ -592,13 +727,108 @@ export class HueBridgeHttpStub {
     return stickyMap.get(lightId) ?? stickyMap.get('*');
   }
 
+  private async handleZigbeeConnectivityGet(
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathOnly: string,
+    applicationKey: string | undefined,
+    requestBody: unknown,
+  ): Promise<void> {
+    if (applicationKey !== this.expectedApplicationKey) {
+      this.recordCall({
+        method: 'GET',
+        path: pathOnly,
+        lightId: undefined,
+        applicationKey,
+        requestBody,
+        statusCode: 403,
+        connectionError: false,
+        timestamp: new Date(),
+      });
+      this.sendJson(res, 403, {
+        errors: [{ description: 'Invalid or missing hue-application-key' }],
+        data: [],
+      });
+      return;
+    }
+
+    if (this.getLatencyMs > 0) {
+      const completed = await this.delay(this.getLatencyMs);
+      if (
+        !completed ||
+        res.destroyed ||
+        res.writableEnded ||
+        (req.socket?.destroyed ?? false)
+      ) {
+        return;
+      }
+    }
+
+    const failure = this.consumeZigbeeConnectivityFailure();
+    if (failure !== undefined) {
+      this.applyFailure(
+        req,
+        res,
+        {
+          method: 'GET',
+          path: pathOnly,
+          lightId: undefined,
+          applicationKey,
+          requestBody,
+        },
+        failure,
+      );
+      return;
+    }
+
+    const data: Array<Record<string, unknown>> = [];
+    for (const light of this.lights.values()) {
+      if (
+        this.omittedReachability.get(light.id) === 'MISSING_CONNECTIVITY_RECORD'
+      ) {
+        continue;
+      }
+      data.push({
+        id: `zigbee-${light.id}`,
+        owner: {
+          rid: light.ownerId,
+          rtype: 'device',
+        },
+        status: this.reachabilityOverrides.get(light.id) ?? 'connected',
+        type: 'zigbee_connectivity',
+      });
+    }
+
+    this.recordCall({
+      method: 'GET',
+      path: pathOnly,
+      lightId: undefined,
+      applicationKey,
+      requestBody,
+      statusCode: 200,
+      connectionError: false,
+      timestamp: new Date(),
+    });
+    this.sendJson(res, 200, {
+      errors: [],
+      data,
+    });
+  }
+
+  private consumeZigbeeConnectivityFailure(): HueStubFailureMode | undefined {
+    if (this.queuedZigbeeConnectivityGetFailures.length > 0) {
+      return this.queuedZigbeeConnectivityGetFailures.shift();
+    }
+    return this.stickyZigbeeConnectivityGetFailure;
+  }
+
   private applyFailure(
     req: IncomingMessage,
     res: ServerResponse,
     callInfo: {
       readonly method: string;
       readonly path: string;
-      readonly lightId: string;
+      readonly lightId: string | undefined;
       readonly applicationKey: string | undefined;
       readonly requestBody: unknown;
     },

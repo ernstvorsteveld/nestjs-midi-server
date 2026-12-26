@@ -105,14 +105,14 @@ export class ToggleLightCommandAsyncHandler {
 
     const processedAt = this.clockPort.now();
 
-    const activeLight = await this.activeLightRepository.get();
-    activeLight.recordLightToggled(
-      mapping.lightId,
-      currentState,
-      nextState,
-      processedAt,
-    );
-    await this.activeLightRepository.save(activeLight);
+    await this.activeLightRepository.update((activeLight) => {
+      activeLight.recordLightToggled(
+        mapping.lightId,
+        currentState,
+        nextState,
+        processedAt,
+      );
+    });
 
     command.markProcessed(processedAt);
     await this.toggleLightCommandRepository.save(command);

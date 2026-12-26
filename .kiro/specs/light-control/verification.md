@@ -4,8 +4,8 @@
 
 ## Current Status
 
-- **Task / Scope**: `Slice 16 (Tasks 16.1 & 16.2 — Final Light Control Reorganization Verification)`
-- **Iteration**: `1/3`
+- **Task / Scope**: `Slice 18 (Tasks 18.1 & 18.2 — Light Reachability & Observed Light State Synchronization)`
+- **Iteration**: `2/3`
 - **Verdict**: `PASS`
 
 ## Commands Executed
@@ -39,6 +39,8 @@
 | `4.2`–`4.8` | `light-control/replay-pending-toggle-light-commands.use-case.spec.ts` (`10` cases, incl. `105`-command multi-page replay) | `ports.in` | `PASS` |
 | `9.2`–`9.10` | `light-control/replay-pending-adjust-light-intensity-commands.use-case.spec.ts` (`13` cases, incl. `105`-command multi-page replay) | `ports.in` | `PASS` |
 | `1.1`, `1.2`, `2.1`, `3.1`–`3.3`, `4.1`–`4.4`, `4.6`, `5.1`–`5.6`, `6.1`–`6.3`, `8.1`–`8.4`, `9.1`–`9.5`, `9.8` | `light-control.controller.spec.ts` (`36` cases, incl. real `AppModule` HTTP/startup tests + standalone `LightControlModule.register()` DI test) | `adapters.in.rest` | `PASS` |
+| `6.4`, `6.5` | `light-control/synchronize-mapped-light-states.use-case.spec.ts` (`10` cases, incl. `INITIAL` baseline, `PERIODIC` `OFF -> ON` promotion + lowest `ButtonId` tie-breaking, concurrent `holdNextGet` toggle staleness protection, `SKIPPED_IN_PROGRESS` overlap guard, empty mappings, and Hue HTTP 500 per-light isolation) | `ports.in` | `PASS` |
+| `6.6` | `light-control/synchronize-mapped-light-states.use-case.spec.ts` (`7` additional reachability cases -> `17/17` total: single bulk `/clip/v2/resource/zigbee_connectivity`, all 3 unreachable statuses -> `OFF`, becoming unreachable `ON -> OFF` without changing `ActiveLight`, periodic reconnection `OFF -> ON` promotion with lowest `ButtonId` tie-breaking vs `INITIAL` baseline-only, bulk connectivity failure single-warning fallback + `4.7` HTTP 500 isolation, and absent reachability per-light warning fallback) & `light-control.controller.spec.ts` (`37/37`, 5-call startup ordering) | `ports.in`, `adapters.in.rest` | `PASS` |
 
 ## Runtime & Rule Verification
 
@@ -59,3 +61,6 @@ None.
 | `Slice 1`–`Slice 12` | `1/3`–`2/3` | `PASS` | Prior Light Control and Light Intensity Control slices verified (`212/0/0` across `9` suites at Slice 12). |
 | `Slice 13`–`Slice 15` | `1/3` | `PASS` | Core DDD subpackages (`319/0/0`), shared application pipeline & technical-role adapters (`326/0/0`), and modular `src/composition/` (`330/0/0`) verified green with `dist/main.js` preserved. |
 | `Slice 16 (Tasks 16.1 & 16.2 — Final Light Control Reorganization Verification)` | `1/3` | `PASS` | Final Light Control reorganization verification passed cleanly: `npm run build` (`0`), `ls -la dist/main.js` (`0`, confirmed `dist/main.js`), and `npm test` (`0`, `329/0/0` across `13` suites: `141` relocated `ports.in/light-control`, `18` `adapters.in.midi`, `36` `adapters.in.rest` incl. standalone `LightControlModule.register()`, `32` split architecture tests across `hexagonal-dependencies.spec.ts` + `testing-conventions.spec.ts`, and `102` untouched `midi-panel-feedback` compatibility tests). Zero failed, zero skipped/todo, zero mocks, zero fixed sleeps. |
+| `Slice 17 (Tasks 17.1 & 17.2 — SynchronizeMappedLightStatesUseCase & ActiveLight Sync)` | `1/3` | `PASS` | Slice 17 verified cleanly: `npm run build` (`0`), `ls -la dist/main.js` (`0`, `360` bytes), and `npm test` (`0`, `339/0/0` across `14` suites, adding `10` new `ports.in/light-control/synchronize-mapped-light-states.use-case.spec.ts` tests covering EARS `6.4`–`6.5` with zero failed, zero skipped, zero todo, zero mocks, and zero fixed sleeps). |
+| `Final Periodic Light State Synchronization Cross-Capability Verification` | `1/3` | `PASS` | Final build (`dist/main.js` `360` bytes) + 2 consecutive parallel `npm test` runs + `--detectOpenHandles` passed (`15/15` suites, `379/0/0`, incl. `37/37` `light-control.controller.spec.ts` verifying sequential `INITIAL` sync before `PENDING` toggle replay preserving `ActiveLight` and `10/10` `synchronize-mapped-light-states.use-case.spec.ts` covering EARS `6.4`–`6.5` with zero open handles). |
+| `Slice 18 (Tasks 18.1 & 18.2 — Light Reachability & Observed Light State)` | `2/3` | `PASS` | `npm run build && ls -la dist/main.js` (`0`, `360` bytes), 2 consecutive parallel `npm test` runs (`0`, `15/15` suites, `393/0/0`), and `npm test -- --silent --detectOpenHandles` (`0`, `393/0/0`, zero open handles, zero `ENOTEMPTY` races) all passed; EARS `6.4`–`6.6` verified across `synchronize-mapped-light-states.use-case.spec.ts` (`17/17`) and `light-control.controller.spec.ts` (`37/37`). |

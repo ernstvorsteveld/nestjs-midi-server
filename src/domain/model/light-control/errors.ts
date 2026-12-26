@@ -71,3 +71,9 @@ export class LightNotDimmableError extends DomainError {
     super('LIGHT_NOT_DIMMABLE', message);
   }
 }
+
+export class InvalidLightReachabilityError extends DomainError {
+  public constructor(message: string) {
+    super('INVALID_LIGHT_REACHABILITY', message);
+  }
+}

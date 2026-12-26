@@ -1,10 +1,15 @@
 import axios, { type AxiosInstance } from 'axios';
+import { HueLightStateReading } from '../../../domain/model/light-control/hue-light-state-reading.vo';
 import { HueLightStatus } from '../../../domain/model/light-control/hue-light-status.vo';
 import { LightIntensity } from '../../../domain/model/light-control/light-intensity.vo';
+import { LightReachability } from '../../../domain/model/light-control/light-reachability.vo';
 import { MinimumDimLevel } from '../../../domain/model/light-control/minimum-dim-level.vo';
 import { LightId } from '../../../domain/model/shared/light-id.vo';
 import { LightState } from '../../../domain/model/shared/light-state.vo';
-import type { HueBridgePort } from '../../../ports/out/light-control/hue-bridge.port';
+import type {
+  HueBridgePort,
+  HueLightSyncQueryOutcome,
+} from '../../../ports/out/light-control/hue-bridge.port';
 import type { LoggerPort } from '../../../ports/out/shared/logger.port';
 import type {
   HueBridgeHttpConfig,
@@ -107,6 +112,136 @@ export class HueBridgeHttpAdapter implements HueBridgePort {
         `Unexpected Hue Bridge PUT status ${response.status} for light '${lightId.value}'`,
       );
     }
+  }
+
+  public async queryLightStatesWithReachability(
+    lightIds: ReadonlyArray<LightId>,
+  ): Promise<ReadonlyArray<HueLightSyncQueryOutcome>> {
+    if (lightIds.length === 0) {
+      return [];
+    }
+
+    const connectivityByOwnerId = await this.fetchZigbeeConnectivityByOwnerId();
+    const outcomes: HueLightSyncQueryOutcome[] = [];
+
+    for (const lightId of lightIds) {
+      try {
+        const firstResource = await this.fetchFirstLightResource(lightId);
+        const isOn = this.extractLightOnState(firstResource, lightId);
+        const reportedState = LightState.fromBoolean(isOn);
+        const reachability = this.resolveLightReachability(
+          firstResource,
+          lightId,
+          connectivityByOwnerId,
+        );
+        outcomes.push({
+          outcome: 'SUCCESS',
+          lightId,
+          reading: HueLightStateReading.create(reportedState, reachability),
+        });
+      } catch (error: unknown) {
+        outcomes.push({
+          outcome: 'FAILED',
+          lightId,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    return outcomes;
+  }
+
+  private async fetchZigbeeConnectivityByOwnerId(): Promise<
+    ReadonlyMap<string, LightReachability> | undefined
+  > {
+    const path = '/clip/v2/resource/zigbee_connectivity';
+    try {
+      const response = await this.httpClient.get<unknown>(path);
+      if (response.status !== 200) {
+        throw new Error(
+          `Unexpected Hue Bridge GET status ${response.status} for '${path}'`,
+        );
+      }
+
+      const payload = response.data;
+      if (!this.isRecord(payload)) {
+        throw new Error(
+          `Malformed Hue Bridge CLIP v2 response for '${path}': expected JSON object`,
+        );
+      }
+
+      const data = payload.data;
+      if (!Array.isArray(data)) {
+        throw new Error(
+          `Malformed Hue Bridge CLIP v2 response for '${path}': expected 'data' array`,
+        );
+      }
+
+      const connectivityByOwnerId = new Map<string, LightReachability>();
+      for (const entry of data) {
+        if (!this.isRecord(entry)) {
+          continue;
+        }
+        const ownerRid = this.extractOwnerRid(entry);
+        if (ownerRid === undefined || typeof entry.status !== 'string') {
+          continue;
+        }
+        const trimmedStatus = entry.status.trim();
+        if (trimmedStatus.length === 0) {
+          continue;
+        }
+        const reachability =
+          trimmedStatus === 'connected'
+            ? LightReachability.REACHABLE
+            : LightReachability.UNREACHABLE;
+        connectivityByOwnerId.set(ownerRid, reachability);
+      }
+
+      return connectivityByOwnerId;
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `[HueBridgeHttpAdapter] Failed to query Hue Bridge Zigbee connectivity (${detail}); falling back to reported light states for this sync cycle`,
+      );
+      return undefined;
+    }
+  }
+
+  private resolveLightReachability(
+    firstResource: Record<string, unknown>,
+    lightId: LightId,
+    connectivityByOwnerId: ReadonlyMap<string, LightReachability> | undefined,
+  ): LightReachability {
+    if (connectivityByOwnerId === undefined) {
+      return LightReachability.UNKNOWN;
+    }
+
+    const ownerRid = this.extractOwnerRid(firstResource);
+    if (ownerRid === undefined) {
+      this.logger.warn(
+        `[HueBridgeHttpAdapter] Missing owner.rid for Hue Light '${lightId.value}'; falling back to reported light state`,
+      );
+      return LightReachability.UNKNOWN;
+    }
+
+    const mappedReachability = connectivityByOwnerId.get(ownerRid);
+    if (mappedReachability === undefined) {
+      this.logger.warn(
+        `[HueBridgeHttpAdapter] Missing Zigbee connectivity entry for Hue Light '${lightId.value}' (owner '${ownerRid}'); falling back to reported light state`,
+      );
+      return LightReachability.UNKNOWN;
+    }
+
+    return mappedReachability;
+  }
+
+  private extractOwnerRid(resource: Record<string, unknown>): string | undefined {
+    const rawOwner = resource.owner;
+    if (!this.isRecord(rawOwner) || typeof rawOwner.rid !== 'string') {
+      return undefined;
+    }
+    const trimmedRid = rawOwner.rid.trim();
+    return trimmedRid.length > 0 ? trimmedRid : undefined;
   }
 
   private async fetchFirstLightResource(

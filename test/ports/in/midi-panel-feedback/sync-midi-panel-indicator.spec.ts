@@ -1,4 +1,5 @@
 import { ButtonMappingNotFoundError } from '../../../../src/domain/model/light-control/errors';
+import { IntensityDirection } from '../../../../src/domain/model/light-control/intensity-direction.vo';
 import {
   NoteOffMessage,
   NoteOnMessage,
@@ -10,6 +11,7 @@ import { CommandKind } from '../../../../src/domain/model/shared/command-kind.vo
 import { CommandStatus } from '../../../../src/domain/model/shared/command-status.vo';
 import { LightId } from '../../../../src/domain/model/shared/light-id.vo';
 import { LightState } from '../../../../src/domain/model/shared/light-state.vo';
+import { LightStateSynchronizationPhase } from '../../../../src/domain/model/shared/light-state-synchronization-phase.vo';
 import { MidiVelocity } from '../../../../src/domain/model/shared/midi-velocity.vo';
 import {
   acquireVirtualMidiSuiteLock,
@@ -1688,6 +1690,828 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
       await waitForPersistedStatus(
         testSupport,
         immediateResult.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        false,
+      );
+    });
+  });
+
+  describe('Light State Synchronization MIDI panel indicator refresh (EARS 3.6, 3.7, 4.2, 4.5, 4.6, 4.7, 4.8)', () => {
+    it('repeats configured LED On/Off Velocity Note On Indicator Signals across all connected Target MIDI Output Devices on INITIAL and PERIODIC cycles even when unchanged while leaving intensity buttons unlit (EARS 4.2)', async () => {
+      const portNamePrefix = createUniqueMidiPortPrefix();
+      const deviceA = await createVirtualDevice(portNamePrefix, 'device-a');
+      const deviceB = await createVirtualDevice(portNamePrefix, 'device-b');
+
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => portNamePrefix,
+        readLedOnVelocity: () => '96',
+        readLedOffVelocity: () => '12',
+      });
+
+      await testSupport.writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+        { id: 'hue-light-2', name: 'Studio Ceiling', isOn: false },
+        { id: 'hue-light-3', name: 'Accent Strip', isOn: true },
+      ]);
+      await testSupport.writeButtonMappingsFixture([
+        { commandId: 64, name: 'Desk Lamp' },
+        { commandId: 127, name: 'Studio Ceiling' },
+        { commandId: 36, name: 'Accent Strip' },
+        { commandId: 37, name: 'Accent Strip' },
+        { commandId: 40, name: 'Missing Light Name' },
+      ]);
+      testSupport.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+      testSupport.hueBridgeStub.setLight(
+        'hue-light-2',
+        false,
+        'Studio Ceiling',
+      );
+      testSupport.hueBridgeStub.setLight('hue-light-3', true, 'Accent Strip');
+
+      await testSupport.loadLightControlConfigurationUseCase.execute();
+      await testSupport.loadPanelLedConfigurationUseCase.execute();
+
+      const initialResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        });
+      expect(initialResult.outcome).toBe('COMPLETED');
+      if (initialResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected INITIAL sync to complete');
+      }
+      expect(initialResult.failedLightIds).toEqual([]);
+      expect(initialResult.activeLightId).toBeUndefined();
+
+      await Promise.all([
+        waitForMessageCount(deviceA, 2),
+        waitForMessageCount(deviceB, 2),
+      ]);
+      const expectedSingleCycle: ReadonlyArray<RawMidiMessage> = [
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 96],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 12],
+      ];
+      expect(deviceA.receivedMessages).toEqual(expectedSingleCycle);
+      expect(deviceB.receivedMessages).toEqual(expectedSingleCycle);
+
+      const periodicResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.PERIODIC,
+        });
+      expect(periodicResult.outcome).toBe('COMPLETED');
+
+      await Promise.all([
+        waitForMessageCount(deviceA, 4),
+        waitForMessageCount(deviceB, 4),
+      ]);
+      const expectedTwoCycles: ReadonlyArray<RawMidiMessage> = [
+        ...expectedSingleCycle,
+        ...expectedSingleCycle,
+      ];
+      expect(deviceA.receivedMessages).toEqual(expectedTwoCycles);
+      expect(deviceB.receivedMessages).toEqual(expectedTwoCycles);
+      expect(testSupport.hueBridgeStub.getCallsForLight('hue-light-3')).toEqual(
+        [],
+      );
+    });
+
+    it('suppresses matching [buttonId, ledOnVelocity] MIDI input during sync Self-Echo Suppression Window while allowing non-matching velocity and zero-velocity inputs (EARS 3.6, 3.7, 4.2)', async () => {
+      const portNamePrefix = createUniqueMidiPortPrefix();
+      const virtualDevice = await createVirtualDevice(portNamePrefix, 'main');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => portNamePrefix,
+        readLedOnVelocity: () => '90',
+        readLedOffVelocity: () => '0',
+        readSelfEchoSuppressionMs: () => '500',
+      });
+
+      await configureMappedLights(testSupport, {
+        light1InitialOn: true,
+        light2InitialOn: false,
+      });
+
+      const syncResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        });
+      expect(syncResult.outcome).toBe('COMPLETED');
+
+      const syncMessages = await waitForMessageCount(virtualDevice, 2);
+      expect(syncMessages).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 90],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 0],
+      ]);
+
+      const hueCallsBeforeEcho =
+        testSupport.hueBridgeStub.getRecordedCalls().length;
+      const commandsBeforeEcho = (await testSupport.readCommandStore()).length;
+
+      const echoResult = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
+      );
+      expect(echoResult).toEqual({
+        outcome: 'IGNORED_SELF_ECHO',
+        buttonId: ButtonId.create(64),
+      });
+      expect(testSupport.hueBridgeStub.getRecordedCalls()).toHaveLength(
+        hueCallsBeforeEcho,
+      );
+      expect(await testSupport.readCommandStore()).toHaveLength(
+        commandsBeforeEcho,
+      );
+
+      const zeroVelocityResult =
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+        );
+      expect(zeroVelocityResult).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
+
+      const differentVelocityResult =
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(127)),
+        );
+      expect(differentVelocityResult.outcome).toBe('ACCEPTED');
+      if (differentVelocityResult.outcome !== 'ACCEPTED') {
+        throw new Error('Expected non-matching velocity input to be ACCEPTED');
+      }
+      expect(differentVelocityResult.commandKind).toBe(
+        CommandKind.TOGGLE_LIGHT,
+      );
+
+      await waitForPersistedStatus(
+        testSupport,
+        differentVelocityResult.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        false,
+      );
+    });
+
+    it('accepts matching sync MIDI input once the short Self-Echo Suppression Window expires and immediately when the window is 0 ms (EARS 3.6, 3.7, 4.2)', async () => {
+      const shortWindowPrefix = createUniqueMidiPortPrefix();
+      const shortWindowDevice = await createVirtualDevice(
+        shortWindowPrefix,
+        'short',
+      );
+      const shortWindowSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => shortWindowPrefix,
+        readLedOnVelocity: () => '90',
+        readSelfEchoSuppressionMs: () => '80',
+      });
+
+      await configureMappedLights(shortWindowSupport, {
+        light1InitialOn: true,
+        light2InitialOn: false,
+      });
+
+      await shortWindowSupport.synchronizeMappedLightStatesUseCase.execute({
+        phase: LightStateSynchronizationPhase.INITIAL,
+      });
+      await waitForExactSignal(shortWindowDevice, [
+        NOTE_ON_CHANNEL_1_STATUS,
+        64,
+        90,
+      ]);
+
+      const immediateEcho =
+        await shortWindowSupport.receiveMidiInputUseCase.execute(
+          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
+        );
+      expect(immediateEcho).toEqual({
+        outcome: 'IGNORED_SELF_ECHO',
+        buttonId: ButtonId.create(64),
+      });
+
+      const acceptedAfterWindow = await waitForCondition(
+        async () => {
+          const result =
+            await shortWindowSupport.receiveMidiInputUseCase.execute(
+              NoteOnMessage.create(
+                ButtonId.create(64),
+                MidiVelocity.create(90),
+              ),
+            );
+          return result.outcome === 'ACCEPTED' ? result : undefined;
+        },
+        {
+          timeoutMs: 2000,
+          intervalMs: 10,
+          description:
+            'matching sync Note On (64, 90) to be ACCEPTED after suppression window expires',
+        },
+      );
+      expect(acceptedAfterWindow.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
+      await waitForPersistedStatus(
+        shortWindowSupport,
+        acceptedAfterWindow.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(
+        shortWindowSupport.hueBridgeStub.getLightOnState('hue-light-1'),
+      ).toBe(false);
+
+      await shortWindowSupport.dispose();
+      support = undefined;
+
+      const disabledWindowPrefix = createUniqueMidiPortPrefix();
+      const disabledWindowDevice = await createVirtualDevice(
+        disabledWindowPrefix,
+        'disabled',
+      );
+      const disabledWindowSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => disabledWindowPrefix,
+        readLedOnVelocity: () => '90',
+        readSelfEchoSuppressionMs: () => '0',
+      });
+
+      await configureMappedLights(disabledWindowSupport, {
+        light1InitialOn: true,
+        light2InitialOn: false,
+      });
+
+      await disabledWindowSupport.synchronizeMappedLightStatesUseCase.execute({
+        phase: LightStateSynchronizationPhase.INITIAL,
+      });
+      await waitForExactSignal(disabledWindowDevice, [
+        NOTE_ON_CHANNEL_1_STATUS,
+        64,
+        90,
+      ]);
+
+      const immediateAccepted =
+        await disabledWindowSupport.receiveMidiInputUseCase.execute(
+          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
+        );
+      expect(immediateAccepted.outcome).toBe('ACCEPTED');
+      if (immediateAccepted.outcome !== 'ACCEPTED') {
+        throw new Error('Expected input to be ACCEPTED when window is 0 ms');
+      }
+      expect(immediateAccepted.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
+      await waitForPersistedStatus(
+        disabledWindowSupport,
+        immediateAccepted.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(
+        disabledWindowSupport.hueBridgeStub.getLightOnState('hue-light-1'),
+      ).toBe(false);
+    });
+
+    it('performs zero Hue Bridge queries and delivers zero MIDI Indicator Signals when active Button Mappings are empty while allowing future cycles (EARS 4.5)', async () => {
+      const portNamePrefix = createUniqueMidiPortPrefix();
+      const virtualDevice = await createVirtualDevice(portNamePrefix, 'main');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => portNamePrefix,
+      });
+
+      await testSupport.writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+      ]);
+      await testSupport.writeButtonMappingsFixture([]);
+      testSupport.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+
+      await testSupport.loadLightControlConfigurationUseCase.execute();
+      await testSupport.loadPanelLedConfigurationUseCase.execute();
+
+      const emptyResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        });
+      expect(emptyResult.outcome).toBe('COMPLETED');
+      if (emptyResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected empty-mapping sync to complete');
+      }
+      expect(emptyResult.synchronizedObservations).toEqual([]);
+      expect(emptyResult.failedLightIds).toEqual([]);
+      expect(testSupport.hueBridgeStub.getRecordedCalls()).toEqual([]);
+      expect(virtualDevice.receivedMessages).toEqual([]);
+
+      await testSupport.writeButtonMappingsFixture([
+        { commandId: 64, name: 'Desk Lamp' },
+      ]);
+      await testSupport.loadLightControlConfigurationUseCase.execute();
+
+      const nextResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.PERIODIC,
+        });
+      expect(nextResult.outcome).toBe('COMPLETED');
+      const messages = await waitForMessageCount(virtualDevice, 1);
+      expect(messages).toEqual([[NOTE_ON_CHANNEL_1_STATUS, 64, 127]]);
+    });
+
+    it('still queries Hue Bridge, updates ActiveLight on external OFF -> ON during PERIODIC, sends zero MIDI signals, and records zero self-echo entries when zero Target MIDI Output Devices are connected (EARS 4.6)', async () => {
+      const unmatchedFilter = createUniqueMidiPortPrefix(
+        'midi-panel-feedback-sync-unmatched',
+      );
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => unmatchedFilter,
+        readLedOnVelocity: () => '90',
+        readSelfEchoSuppressionMs: () => '500',
+      });
+
+      await configureMappedLights(testSupport, {
+        light1InitialOn: false,
+        light2InitialOn: false,
+      });
+
+      const initialResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        });
+      expect(initialResult.outcome).toBe('COMPLETED');
+      if (initialResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected INITIAL sync to complete');
+      }
+      expect(initialResult.activeLightId).toBeUndefined();
+      expect(
+        testSupport.hueBridgeStub
+          .getRecordedCalls()
+          .filter((call) => call.method === 'GET' && call.lightId !== undefined),
+      ).toHaveLength(2);
+
+      testSupport.hueBridgeStub.setDimmableLight('hue-light-1', true, 50, {
+        name: 'Desk Lamp',
+        minDimLevel: 5,
+      });
+
+      const periodicResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.PERIODIC,
+        });
+      expect(periodicResult.outcome).toBe('COMPLETED');
+      if (periodicResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected PERIODIC sync to complete');
+      }
+      expect(periodicResult.activeLightId?.value).toBe('hue-light-1');
+      expect((await testSupport.getActiveLightSnapshot()).lightId).toBe(
+        'hue-light-1',
+      );
+
+      // Verifies ActiveLight selection and drains the event bus well inside the 500 ms window.
+      const intensityAccepted =
+        await testSupport.submitAdjustLightIntensityCommandUseCase.execute({
+          direction: IntensityDirection.INCREASE,
+        });
+      await waitForIntensityPersistedStatus(
+        testSupport,
+        intensityAccepted.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightBrightness('hue-light-1')).toBe(
+        60,
+      );
+
+      const immediateInput = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
+      );
+      expect(immediateInput.outcome).toBe('ACCEPTED');
+      if (immediateInput.outcome !== 'ACCEPTED') {
+        throw new Error(
+          'Expected matching MIDI input to be ACCEPTED with zero connected Target MIDI Output Devices',
+        );
+      }
+      expect(immediateInput.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
+      await waitForPersistedStatus(
+        testSupport,
+        immediateInput.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        false,
+      );
+    });
+
+    it('isolates per-light Hue Bridge HTTP 500 failures during sync, delivers indicators for healthy mapped lights, and leaves subsequent toggle and intensity commands unaffected (EARS 4.7)', async () => {
+      const portNamePrefix = createUniqueMidiPortPrefix();
+      const virtualDevice = await createVirtualDevice(portNamePrefix, 'main');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => portNamePrefix,
+        readLedOnVelocity: () => '110',
+        readLedOffVelocity: () => '15',
+      });
+
+      await configureMappedLights(testSupport, {
+        light1InitialOn: true,
+        light2InitialOn: false,
+      });
+      testSupport.hueBridgeStub.failNextGet('hue-light-1', {
+        kind: 'HTTP_STATUS',
+        statusCode: 500,
+      });
+
+      const syncResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        });
+      expect(syncResult.outcome).toBe('COMPLETED');
+      if (syncResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected sync with partial Hue failure to complete');
+      }
+      expect(syncResult.failedLightIds.map((id) => id.value)).toEqual([
+        'hue-light-1',
+      ]);
+      expect(
+        syncResult.synchronizedObservations.map(
+          (observation) => observation.buttonId.value,
+        ),
+      ).toEqual([127]);
+
+      const syncMessages = await waitForMessageCount(virtualDevice, 1);
+      expect(syncMessages).toEqual([[NOTE_ON_CHANNEL_1_STATUS, 127, 15]]);
+
+      const toggleAccepted =
+        await testSupport.submitToggleLightCommandUseCase.execute({
+          buttonId: ButtonId.create(127),
+        });
+      await waitForPersistedStatus(
+        testSupport,
+        toggleAccepted.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      const messagesAfterToggle = await waitForMessageCount(virtualDevice, 2);
+      expect(messagesAfterToggle).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 15],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 110],
+      ]);
+
+      const intensityAccepted =
+        await testSupport.submitAdjustLightIntensityCommandUseCase.execute({
+          direction: IntensityDirection.INCREASE,
+        });
+      await waitForIntensityPersistedStatus(
+        testSupport,
+        intensityAccepted.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightBrightness('hue-light-2')).toBe(
+        70,
+      );
+
+      const recoveredToggle =
+        await testSupport.submitToggleLightCommandUseCase.execute({
+          buttonId: ButtonId.create(64),
+        });
+      await waitForPersistedStatus(
+        testSupport,
+        recoveredToggle.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        false,
+      );
+    });
+
+    it('isolates disconnected MIDI Output Device failures during sync, delivers indicators to remaining connected devices, and leaves subsequent toggle and intensity commands unaffected (EARS 4.8)', async () => {
+      const portNamePrefix = createUniqueMidiPortPrefix();
+      const deviceA = await createVirtualDevice(portNamePrefix, 'device-a');
+      const deviceB = await createVirtualDevice(portNamePrefix, 'device-b');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => portNamePrefix,
+        readLedOnVelocity: () => '100',
+        readLedOffVelocity: () => '10',
+      });
+
+      await configureMappedLights(testSupport, {
+        light1InitialOn: true,
+        light2InitialOn: false,
+      });
+
+      deviceA.close();
+      await waitForPortUnregistered(deviceA.portName);
+
+      const initialResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        });
+      expect(initialResult.outcome).toBe('COMPLETED');
+
+      const messagesAfterInitial = await waitForMessageCount(deviceB, 2);
+      expect(messagesAfterInitial).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 100],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 10],
+      ]);
+      expect(deviceA.receivedMessages).toEqual([]);
+
+      const periodicResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.PERIODIC,
+        });
+      expect(periodicResult.outcome).toBe('COMPLETED');
+
+      const messagesAfterPeriodic = await waitForMessageCount(deviceB, 4);
+      expect(messagesAfterPeriodic).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 100],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 10],
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 100],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 10],
+      ]);
+      expect(deviceA.receivedMessages).toEqual([]);
+
+      const toggleAccepted =
+        await testSupport.submitToggleLightCommandUseCase.execute({
+          buttonId: ButtonId.create(127),
+        });
+      await waitForPersistedStatus(
+        testSupport,
+        toggleAccepted.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-2')).toBe(
+        true,
+      );
+
+      const messagesAfterToggle = await waitForMessageCount(deviceB, 5);
+      expect(messagesAfterToggle[4]).toEqual([
+        NOTE_ON_CHANNEL_1_STATUS,
+        127,
+        100,
+      ]);
+      expect(deviceA.receivedMessages).toEqual([]);
+
+      const intensityAccepted =
+        await testSupport.submitAdjustLightIntensityCommandUseCase.execute({
+          direction: IntensityDirection.INCREASE,
+        });
+      await waitForIntensityPersistedStatus(
+        testSupport,
+        intensityAccepted.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightBrightness('hue-light-2')).toBe(
+        70,
+      );
+    });
+  });
+
+  describe('Light Reachability & Observed Light State during sync (EARS 4.2, 4.6, 4.9, 4.10)', () => {
+    it('delivers ledOffVelocity for unreachable lights with on: true (connectivity_issue, disconnected, unidirectional_incoming), ledOnVelocity for reachable + on: true, and ledOffVelocity for reachable + on: false (EARS 4.2, 4.9)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const virtualDevice = await createVirtualDevice(prefix, 'main');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => prefix,
+        readLedOnVelocity: () => '96',
+        readLedOffVelocity: () => '12',
+      });
+
+      await testSupport.writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Light 1', isOn: true },
+        { id: 'hue-light-2', name: 'Light 2', isOn: true },
+        { id: 'hue-light-3', name: 'Light 3', isOn: true },
+        { id: 'hue-light-4', name: 'Light 4', isOn: true },
+      ]);
+      await testSupport.writeButtonMappingsFixture([
+        { commandId: 64, name: 'Light 1' },
+        { commandId: 65, name: 'Light 2' },
+        { commandId: 66, name: 'Light 3' },
+        { commandId: 127, name: 'Light 4' },
+      ]);
+      testSupport.hueBridgeStub.setLight('hue-light-1', true, 'Light 1');
+      testSupport.hueBridgeStub.setLight('hue-light-2', true, 'Light 2');
+      testSupport.hueBridgeStub.setLight('hue-light-3', true, 'Light 3');
+      testSupport.hueBridgeStub.setLight('hue-light-4', true, 'Light 4');
+      testSupport.hueBridgeStub.setLightReachability(
+        'hue-light-1',
+        'connectivity_issue',
+      );
+      testSupport.hueBridgeStub.setLightReachability(
+        'hue-light-2',
+        'disconnected',
+      );
+      testSupport.hueBridgeStub.setLightReachability(
+        'hue-light-3',
+        'unidirectional_incoming',
+      );
+      testSupport.hueBridgeStub.setLightReachability(
+        'hue-light-4',
+        'connected',
+      );
+
+      await testSupport.loadLightControlConfigurationUseCase.execute();
+      await testSupport.loadPanelLedConfigurationUseCase.execute();
+
+      const initialResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        });
+      expect(initialResult.outcome).toBe('COMPLETED');
+      expect(await waitForMessageCount(virtualDevice, 4)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 12],
+        [NOTE_ON_CHANNEL_1_STATUS, 65, 12],
+        [NOTE_ON_CHANNEL_1_STATUS, 66, 12],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 96],
+      ]);
+
+      virtualDevice.clearMessages();
+      testSupport.hueBridgeStub.setLightReachability(
+        'hue-light-1',
+        'connected',
+      );
+      testSupport.hueBridgeStub.setLight('hue-light-4', false, 'Light 4');
+      testSupport.hueBridgeStub.setLightReachability(
+        'hue-light-4',
+        'connected',
+      );
+
+      const periodicResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.PERIODIC,
+        });
+      expect(periodicResult.outcome).toBe('COMPLETED');
+      expect(await waitForMessageCount(virtualDevice, 4)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 96],
+        [NOTE_ON_CHANNEL_1_STATUS, 65, 12],
+        [NOTE_ON_CHANNEL_1_STATUS, 66, 12],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 12],
+      ]);
+      expect(
+        testSupport.hueBridgeStub.getZigbeeConnectivityCalls(),
+      ).toHaveLength(2);
+    });
+
+    it('logs one warning per cycle and falls back to reported on.on on bulk /zigbee_connectivity HTTP 500 while isolating per-light HTTP 500, and logs per-light warnings on absent reachability (EARS 4.7, 4.10)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const virtualDevice = await createVirtualDevice(prefix, 'main');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => prefix,
+        readLedOnVelocity: () => '96',
+        readLedOffVelocity: () => '12',
+      });
+
+      await testSupport.writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+        { id: 'hue-light-2', name: 'Studio Ceiling', isOn: false },
+        { id: 'hue-light-3', name: 'Accent Strip', isOn: true },
+      ]);
+      await testSupport.writeButtonMappingsFixture([
+        { commandId: 64, name: 'Desk Lamp' },
+        { commandId: 65, name: 'Studio Ceiling' },
+        { commandId: 127, name: 'Accent Strip' },
+      ]);
+      testSupport.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+      testSupport.hueBridgeStub.setLight(
+        'hue-light-2',
+        false,
+        'Studio Ceiling',
+      );
+      testSupport.hueBridgeStub.setLight('hue-light-3', true, 'Accent Strip');
+
+      await testSupport.loadLightControlConfigurationUseCase.execute();
+      await testSupport.loadPanelLedConfigurationUseCase.execute();
+
+      testSupport.hueBridgeStub.failNextZigbeeConnectivityGet({
+        kind: 'HTTP_STATUS',
+        statusCode: 500,
+      });
+      testSupport.hueBridgeStub.failNextGet('hue-light-3', {
+        kind: 'HTTP_STATUS',
+        statusCode: 500,
+      });
+      testSupport.clearRecordedWarnings();
+
+      const bulkFailResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        });
+      expect(bulkFailResult.outcome).toBe('COMPLETED');
+      if (bulkFailResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected sync with bulk reachability failure to complete');
+      }
+      expect(bulkFailResult.failedLightIds.map((id) => id.value)).toEqual([
+        'hue-light-3',
+      ]);
+      expect(
+        testSupport.hueBridgeStub.getZigbeeConnectivityCalls(),
+      ).toHaveLength(1);
+      expect(testSupport.recordedWarnings).toHaveLength(1);
+      expect(await waitForMessageCount(virtualDevice, 2)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 96],
+        [NOTE_ON_CHANNEL_1_STATUS, 65, 12],
+      ]);
+
+      virtualDevice.clearMessages();
+      testSupport.hueBridgeStub.omitLightReachability(
+        'hue-light-1',
+        'MISSING_CONNECTIVITY_RECORD',
+      );
+      testSupport.hueBridgeStub.omitLightReachability(
+        'hue-light-3',
+        'MISSING_OWNER',
+      );
+      testSupport.clearRecordedWarnings();
+
+      const absentResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.PERIODIC,
+        });
+      expect(absentResult.outcome).toBe('COMPLETED');
+      if (absentResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected sync with absent reachability to complete');
+      }
+      expect(absentResult.failedLightIds).toEqual([]);
+      expect(testSupport.recordedWarnings).toHaveLength(2);
+      expect(
+        testSupport.recordedWarnings.some((w) => w.includes('hue-light-1')),
+      ).toBe(true);
+      expect(
+        testSupport.recordedWarnings.some((w) => w.includes('hue-light-3')),
+      ).toBe(true);
+      expect(await waitForMessageCount(virtualDevice, 3)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 96],
+        [NOTE_ON_CHANNEL_1_STATUS, 65, 12],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 96],
+      ]);
+    });
+
+    it('omits MIDI delivery and self-echo while still tracking unreachable (ON -> OFF) then reconnected (OFF -> ON) Active Light promotion when zero Target MIDI Output Devices are connected (EARS 4.6, 4.9, 6.6)', async () => {
+      const unmatchedFilter = createUniqueMidiPortPrefix(
+        'reachability-unmatched',
+      );
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        readTargetOutputDeviceFilter: () => unmatchedFilter,
+        readLedOnVelocity: () => '90',
+        readSelfEchoSuppressionMs: () => '500',
+      });
+
+      await configureMappedLights(testSupport, {
+        light1InitialOn: true,
+        light2InitialOn: false,
+      });
+
+      const initialResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        });
+      expect(initialResult.outcome).toBe('COMPLETED');
+      if (initialResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected INITIAL sync to complete');
+      }
+      expect(initialResult.activeLightId).toBeUndefined();
+
+      testSupport.hueBridgeStub.setLightReachability(
+        'hue-light-1',
+        'disconnected',
+      );
+      const unreachableResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.PERIODIC,
+        });
+      expect(unreachableResult.outcome).toBe('COMPLETED');
+      if (unreachableResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected unreachable PERIODIC sync to complete');
+      }
+      expect(unreachableResult.activeLightId).toBeUndefined();
+
+      testSupport.hueBridgeStub.setLightReachability(
+        'hue-light-1',
+        'connected',
+      );
+      const reconnectedResult =
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.PERIODIC,
+        });
+      expect(reconnectedResult.outcome).toBe('COMPLETED');
+      if (reconnectedResult.outcome !== 'COMPLETED') {
+        throw new Error('Expected reconnected PERIODIC sync to complete');
+      }
+      expect(reconnectedResult.activeLightId?.value).toBe('hue-light-1');
+
+      const intensityAccepted =
+        await testSupport.submitAdjustLightIntensityCommandUseCase.execute({
+          direction: IntensityDirection.INCREASE,
+        });
+      await waitForIntensityPersistedStatus(
+        testSupport,
+        intensityAccepted.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightBrightness('hue-light-1')).toBe(
+        60,
+      );
+
+      const immediateInput = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
+      );
+      expect(immediateInput.outcome).toBe('ACCEPTED');
+      if (immediateInput.outcome !== 'ACCEPTED') {
+        throw new Error('Expected immediate MIDI input to be ACCEPTED');
+      }
+      await waitForPersistedStatus(
+        testSupport,
+        immediateInput.commandId.value,
         CommandStatus.PROCESSED,
       );
       expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(

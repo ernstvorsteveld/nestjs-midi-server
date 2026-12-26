@@ -22,7 +22,7 @@ export class MidiPanelFeedbackStartupAdapter implements OnModuleInit {
       loaded.targetOutputDeviceFilter?.value ??
       '<none (excluding loopback devices)>';
     this.logger.log(
-      `Loaded Panel LED Configuration (ledOnVelocity=${loaded.ledOnVelocity.value}, ledOffVelocity=${loaded.ledOffVelocity.value}, targetOutputDeviceFilter=${targetFilterLabel}, selfEchoSuppressionWindow=${loaded.selfEchoSuppressionWindow.milliseconds}ms).`,
+      `Loaded Panel LED Configuration (ledOnVelocity=${loaded.ledOnVelocity.value}, ledOffVelocity=${loaded.ledOffVelocity.value}, targetOutputDeviceFilter=${targetFilterLabel}, selfEchoSuppressionWindow=${loaded.selfEchoSuppressionWindow.milliseconds}ms, lightStateSynchronizationInterval=${loaded.lightStateSynchronizationInterval.seconds}s).`,
     );
   }
 }

@@ -6,4 +6,5 @@ import { ActiveLight } from '../../../domain/model/light-control/active-light.ag
 export interface ActiveLightRepository {
   save(activeLight: ActiveLight): Promise<void>;
   get(): Promise<ActiveLight>;
+  update<T>(mutator: (activeLight: ActiveLight) => T): Promise<T>;
 }

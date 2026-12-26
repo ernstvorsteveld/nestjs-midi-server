@@ -1,5 +1,9 @@
 import { NoteOnIndicatorSignal } from '../../domain/model/midi-panel-feedback/note-on-indicator-signal.vo';
-import { LightToggledEvent } from '../../domain/model/shared/light-toggled.event';
+import type { PanelLedConfiguration } from '../../domain/model/midi-panel-feedback/panel-led-configuration.aggregate';
+import type { ButtonId } from '../../domain/model/shared/button-id.vo';
+import type { LightState } from '../../domain/model/shared/light-state.vo';
+import type { LightToggledEvent } from '../../domain/model/shared/light-toggled.event';
+import type { MappedLightStatesSynchronizedEvent } from '../../domain/model/shared/mapped-light-states-synchronized.event';
 import type { MidiOutputPort } from '../../ports/out/midi-panel-feedback/midi-output.port';
 import type { MidiSelfEchoRegistry } from '../../ports/out/midi-panel-feedback/midi-self-echo-registry.port';
 import type { PanelLedConfigurationRepository } from '../../ports/out/midi-panel-feedback/panel-led-configuration.repository';
@@ -8,7 +12,8 @@ import type { LoggerPort } from '../../ports/out/shared/logger.port';
 
 /**
  * Dedicated asynchronous event handler synchronizing physical MIDI Button Indicator Lights
- * in response to completed LightToggledEvents, idempotently by CommandId and with full fault isolation.
+ * in response to completed LightToggledEvents (idempotently by CommandId) and
+ * MappedLightStatesSynchronizedEvents (full refresh every cycle), with full fault isolation.
  */
 export class SyncMidiPanelIndicatorAsyncHandler {
   private static readonly DEFAULT_MAX_PROCESSED_COMMAND_IDS = 10_000;
@@ -47,24 +52,11 @@ export class SyncMidiPanelIndicatorAsyncHandler {
 
     try {
       const configuration = await this.panelLedConfigurationRepository.get();
-      const velocity = configuration.resolveVelocityForLightState(
+      const signal = await this.deliverIndicatorSignal(
+        configuration,
+        event.buttonId,
         event.newState,
       );
-      const signal = NoteOnIndicatorSignal.create(event.buttonId, velocity);
-
-      if (
-        signal.velocity.value > 0 &&
-        configuration.selfEchoSuppressionWindow.isEnabled() &&
-        this.midiOutputPort.hasConnectedTargetDevices()
-      ) {
-        const expiresAt =
-          configuration.selfEchoSuppressionWindow.computeExpiration(
-            this.clockPort.now(),
-          );
-        await this.midiSelfEchoRegistry.recordOutboundSignal(signal, expiresAt);
-      }
-
-      await this.midiOutputPort.sendNoteOnIndicator(signal);
       this.recordProcessedCommandId(commandIdKey);
 
       this.logger.info(
@@ -78,6 +70,72 @@ export class SyncMidiPanelIndicatorAsyncHandler {
     } finally {
       this.inFlightCommandIds.delete(commandIdKey);
     }
+  }
+
+  public async handleSynchronizedStates(
+    event: MappedLightStatesSynchronizedEvent,
+  ): Promise<void> {
+    try {
+      if (event.observations.length === 0) {
+        return;
+      }
+
+      if (!this.midiOutputPort.hasConnectedTargetDevices()) {
+        this.logger.info(
+          `[SyncMidiPanelIndicatorAsyncHandler] Skipping synchronized MIDI panel indicators (phase=${event.phase}): no connected Target MIDI Output Devices`,
+        );
+        return;
+      }
+
+      const configuration = await this.panelLedConfigurationRepository.get();
+
+      for (const observation of event.observations) {
+        try {
+          const signal = await this.deliverIndicatorSignal(
+            configuration,
+            observation.buttonId,
+            observation.lightState,
+          );
+          this.logger.info(
+            `[SyncMidiPanelIndicatorAsyncHandler] Synchronized MIDI panel indicator (phase=${event.phase}): buttonId=${signal.buttonId.value}, lightState=${observation.lightState.value}, velocity=${signal.velocity.value}`,
+          );
+        } catch (error: unknown) {
+          const detail = error instanceof Error ? error.message : String(error);
+          this.logger.error(
+            `[SyncMidiPanelIndicatorAsyncHandler] Failed to synchronize MIDI panel indicator (phase=${event.phase}) for buttonId=${observation.buttonId.value}: ${detail}`,
+          );
+        }
+      }
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `[SyncMidiPanelIndicatorAsyncHandler] Failed to handle MappedLightStatesSynchronizedEvent (phase=${event.phase}): ${detail}`,
+      );
+    }
+  }
+
+  private async deliverIndicatorSignal(
+    configuration: PanelLedConfiguration,
+    buttonId: ButtonId,
+    lightState: LightState,
+  ): Promise<NoteOnIndicatorSignal> {
+    const velocity = configuration.resolveVelocityForLightState(lightState);
+    const signal = NoteOnIndicatorSignal.create(buttonId, velocity);
+
+    if (
+      signal.velocity.value > 0 &&
+      configuration.selfEchoSuppressionWindow.isEnabled() &&
+      this.midiOutputPort.hasConnectedTargetDevices()
+    ) {
+      const expiresAt =
+        configuration.selfEchoSuppressionWindow.computeExpiration(
+          this.clockPort.now(),
+        );
+      await this.midiSelfEchoRegistry.recordOutboundSignal(signal, expiresAt);
+    }
+
+    await this.midiOutputPort.sendNoteOnIndicator(signal);
+    return signal;
   }
 
   private recordProcessedCommandId(commandIdKey: string): void {

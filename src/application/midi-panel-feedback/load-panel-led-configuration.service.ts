@@ -26,12 +26,14 @@ export class LoadPanelLedConfigurationService
       ledOffVelocity,
       targetOutputDeviceFilter,
       selfEchoSuppressionWindow,
+      lightStateSynchronizationInterval,
     } = await this.panelLedConfigurationPort.loadPanelLedConfiguration();
     const configuration = PanelLedConfiguration.create(
       ledOnVelocity,
       ledOffVelocity,
       targetOutputDeviceFilter,
       selfEchoSuppressionWindow,
+      lightStateSynchronizationInterval,
     );
     await this.panelLedConfigurationRepository.save(configuration);
     await this.midiOutputPort.connectTargetDevices(
@@ -43,6 +45,8 @@ export class LoadPanelLedConfigurationService
       ledOffVelocity: configuration.ledOffVelocity,
       targetOutputDeviceFilter: configuration.targetOutputDeviceFilter,
       selfEchoSuppressionWindow: configuration.selfEchoSuppressionWindow,
+      lightStateSynchronizationInterval:
+        configuration.lightStateSynchronizationInterval,
     };
   }
 }

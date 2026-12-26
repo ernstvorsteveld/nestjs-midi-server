@@ -21,12 +21,17 @@ import {
   type ReceiveMidiInputUseCase,
 } from '../../../../src/ports/in/light-control/receive-midi-input.use-case';
 import {
+  GET_PANEL_LED_CONFIGURATION_USE_CASE,
+  type GetPanelLedConfigurationUseCase,
+} from '../../../../src/ports/in/midi-panel-feedback/get-panel-led-configuration.use-case';
+import {
   LOAD_PANEL_LED_CONFIGURATION_USE_CASE,
   type LoadPanelLedConfigurationUseCase,
 } from '../../../../src/ports/in/midi-panel-feedback/load-panel-led-configuration.use-case';
 import type {
   ButtonMappingFixtureEntry,
   LightCatalogFixtureEntry,
+  PersistedAdjustLightIntensityCommandRecord,
   PersistedToggleLightCommandRecord,
 } from '../../../support/fixtures';
 import { waitForCondition } from '../../../support/polling';
@@ -49,6 +54,7 @@ const MANAGED_ENV_KEYS = [
   'MIDI_OUTPUT_PORT_NAME_PREFIX',
   'MIDI_PANEL_OUTPUT_DEVICE_FILTER',
   'MIDI_PANEL_SELF_ECHO_SUPPRESSION_MS',
+  'MIDI_PANEL_LIGHT_STATE_SYNC_INTERVAL_SECONDS',
   'MIDI_PANEL_LED_ON_VELOCITY',
   'MIDI_PANEL_LED_OFF_VELOCITY',
   'LIGHT_CATALOG_FILE_PATH',
@@ -66,6 +72,7 @@ interface BootApplicationOptions {
   readonly midiOutputPortNamePrefix?: string;
   readonly midiPanelOutputDeviceFilter?: string;
   readonly midiPanelSelfEchoSuppressionMs?: string;
+  readonly midiPanelLightStateSyncIntervalSeconds?: string | null;
   readonly midiPanelLedOnVelocity?: string;
   readonly midiPanelLedOffVelocity?: string;
 }
@@ -192,6 +199,7 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
         on: {
           on: light.isOn ?? false,
         },
+        ...(light.dimming !== undefined ? { dimming: light.dimming } : {}),
         type: 'light',
       })),
     };
@@ -222,27 +230,43 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
     options: {
       readonly light1InitialOn?: boolean;
       readonly light2InitialOn?: boolean;
+      readonly dimmable?: boolean;
     } = {},
   ): Promise<void> => {
     const env = requireTestEnv();
     const light1InitialOn = options.light1InitialOn ?? false;
     const light2InitialOn = options.light2InitialOn ?? false;
+    const dimming = options.dimmable ? { brightness: 50 } : undefined;
 
     await writeLightCatalogFixture([
-      { id: 'hue-light-1', name: 'Desk Lamp', isOn: light1InitialOn },
-      { id: 'hue-light-2', name: 'Studio Ceiling', isOn: light2InitialOn },
+      { id: 'hue-light-1', name: 'Desk Lamp', isOn: light1InitialOn, dimming },
+      {
+        id: 'hue-light-2',
+        name: 'Studio Ceiling',
+        isOn: light2InitialOn,
+        dimming,
+      },
     ]);
     await writeButtonMappingsFixture([
       { commandId: 64, name: 'Desk Lamp' },
       { commandId: 127, name: 'Studio Ceiling' },
     ]);
 
-    env.hueBridgeStub.setLight('hue-light-1', light1InitialOn, 'Desk Lamp');
-    env.hueBridgeStub.setLight(
-      'hue-light-2',
-      light2InitialOn,
-      'Studio Ceiling',
-    );
+    if (options.dimmable) {
+      env.hueBridgeStub.setDimmableLight('hue-light-1', light1InitialOn, 50, {
+        name: 'Desk Lamp',
+      });
+      env.hueBridgeStub.setDimmableLight('hue-light-2', light2InitialOn, 50, {
+        name: 'Studio Ceiling',
+      });
+    } else {
+      env.hueBridgeStub.setLight('hue-light-1', light1InitialOn, 'Desk Lamp');
+      env.hueBridgeStub.setLight(
+        'hue-light-2',
+        light2InitialOn,
+        'Studio Ceiling',
+      );
+    }
   };
 
   const seedCommandStore = async (
@@ -300,9 +324,54 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
     );
   };
 
+  const readIntensityCommandStore = async (): Promise<
+    ReadonlyArray<PersistedAdjustLightIntensityCommandRecord>
+  > => {
+    const env = requireTestEnv();
+    try {
+      const raw = await readFile(env.intensityCommandStoreFilePath, 'utf-8');
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        throw new Error(
+          `Expected JSON array in ${env.intensityCommandStoreFilePath}, received ${typeof parsed}`,
+        );
+      }
+      return parsed as ReadonlyArray<PersistedAdjustLightIntensityCommandRecord>;
+    } catch (error: unknown) {
+      if (isNodeErrorWithCode(error, 'ENOENT')) {
+        return [];
+      }
+      throw error;
+    }
+  };
+
+  const findPersistedIntensityCommand = async (
+    commandId: string,
+  ): Promise<PersistedAdjustLightIntensityCommandRecord | undefined> => {
+    const records = await readIntensityCommandStore();
+    return records.find((record) => record.commandId === commandId);
+  };
+
+  const waitForIntensityPersistedStatus = async (
+    commandId: string,
+    expectedStatus: CommandStatus,
+  ): Promise<PersistedAdjustLightIntensityCommandRecord> => {
+    return waitForCondition(
+      async () => {
+        const persisted = await findPersistedIntensityCommand(commandId);
+        return persisted?.status === expectedStatus ? persisted : undefined;
+      },
+      {
+        timeoutMs: 3000,
+        description: `intensity command ${commandId} to reach status ${expectedStatus}`,
+      },
+    );
+  };
+
   const waitForMessageCount = async (
     device: MidiVirtualDeviceStub,
     expectedCount: number,
+    timeoutMs: number = MIDI_SIGNAL_POLL_TIMEOUT_MS,
   ): Promise<ReadonlyArray<RawMidiMessage>> => {
     return waitForCondition(
       () => {
@@ -310,7 +379,7 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
         return messages.length >= expectedCount ? messages : undefined;
       },
       {
-        timeoutMs: MIDI_SIGNAL_POLL_TIMEOUT_MS,
+        timeoutMs,
         intervalMs: 10,
         description: `virtual MIDI device '${device.portName}' to receive at least ${expectedCount} message(s)`,
       },
@@ -320,6 +389,7 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
   const waitForExactSignal = async (
     device: MidiVirtualDeviceStub,
     expectedSignal: RawMidiMessage,
+    timeoutMs: number = MIDI_SIGNAL_POLL_TIMEOUT_MS,
   ): Promise<ReadonlyArray<RawMidiMessage>> => {
     return waitForCondition(
       () => {
@@ -333,7 +403,7 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
         return matched ? messages : undefined;
       },
       {
-        timeoutMs: MIDI_SIGNAL_POLL_TIMEOUT_MS,
+        timeoutMs,
         intervalMs: 10,
         description: `virtual MIDI device '${device.portName}' to receive signal [${expectedSignal.join(', ')}]`,
       },
@@ -387,6 +457,13 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
       delete process.env.MIDI_PANEL_LED_OFF_VELOCITY;
     }
 
+    if (options.midiPanelLightStateSyncIntervalSeconds === null) {
+      delete process.env.MIDI_PANEL_LIGHT_STATE_SYNC_INTERVAL_SECONDS;
+    } else {
+      process.env.MIDI_PANEL_LIGHT_STATE_SYNC_INTERVAL_SECONDS =
+        options.midiPanelLightStateSyncIntervalSeconds ?? '0';
+    }
+
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -410,6 +487,27 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
 
     const accepted = assertCommandAcceptedResponsePayload(response.body);
     return waitForPersistedStatus(accepted.commandId, expectedStatus);
+  };
+
+  const postIntensityIncreaseAndWaitBrightness = async (
+    nestApp: INestApplication<App>,
+    lightId: string,
+    expectedBrightness: number,
+  ): Promise<void> => {
+    const env = requireTestEnv();
+    const res = await request(nestApp.getHttpServer())
+      .post('/midi/intensity')
+      .send({ direction: 'INCREASE' })
+      .expect(202)
+      .expect('Content-Type', /application\/json/);
+    const accepted = assertCommandAcceptedResponsePayload(res.body);
+    await waitForIntensityPersistedStatus(
+      accepted.commandId,
+      CommandStatus.PROCESSED,
+    );
+    expect(env.hueBridgeStub.getLightBrightness(lightId)).toBe(
+      expectedBrightness,
+    );
   };
 
   beforeEach(async () => {
@@ -1197,6 +1295,542 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
       expect(await waitForMessageCount(virtualDevice, 2)).toEqual([
         [NOTE_ON_CHANNEL_1_STATUS, 64, 127],
         [NOTE_ON_CHANNEL_1_STATUS, 64, 0],
+      ]);
+    });
+  });
+
+  describe('Initial & periodic Light State Synchronization (EARS 1.7, 1.8, 4.1–4.8)', () => {
+    it('omitted env defaults to 10 s, runs INITIAL sync without selecting Active Light, and cleans up timer on close (EARS 1.7, 4.1, 4.2, 6.5)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const deviceA = await createVirtualDevice(prefix, 'a');
+      const deviceB = await createVirtualDevice(prefix, 'b');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: true,
+        light2InitialOn: false,
+        dimmable: true,
+      });
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLightStateSyncIntervalSeconds: null,
+      });
+
+      const cfg = await nestApp
+        .get<GetPanelLedConfigurationUseCase>(
+          GET_PANEL_LED_CONFIGURATION_USE_CASE,
+        )
+        .execute();
+      expect(cfg.lightStateSynchronizationInterval.seconds).toBe(10);
+
+      const expected: ReadonlyArray<RawMidiMessage> = [
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 127],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 0],
+      ];
+      expect(await waitForMessageCount(deviceA, 2)).toEqual(expected);
+      expect(await waitForMessageCount(deviceB, 2)).toEqual(expected);
+
+      const noActiveRes = await request(nestApp.getHttpServer())
+        .post('/midi/intensity')
+        .send({ direction: 'INCREASE' })
+        .expect(409)
+        .expect('Content-Type', /application\/json/);
+      assertErrorResponsePayload(noActiveRes.body, 'NO_ACTIVE_LIGHT_SELECTED');
+
+      app = undefined;
+      await expect(nestApp.close()).resolves.toBeUndefined();
+    });
+
+    it('falls back to 10 s on invalid "-5" env while preserving the other 4 valid settings (EARS 1.8, 4.1)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: true,
+        light2InitialOn: false,
+      });
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLedOnVelocity: '105',
+        midiPanelLedOffVelocity: '12',
+        midiPanelSelfEchoSuppressionMs: '180',
+        midiPanelLightStateSyncIntervalSeconds: '-5',
+      });
+
+      const cfg = await nestApp
+        .get<GetPanelLedConfigurationUseCase>(
+          GET_PANEL_LED_CONFIGURATION_USE_CASE,
+        )
+        .execute();
+      expect(cfg.ledOnVelocity.value).toBe(105);
+      expect(cfg.ledOffVelocity.value).toBe(12);
+      expect(cfg.targetOutputDeviceFilter?.value).toBe(prefix);
+      expect(cfg.selfEchoSuppressionWindow.milliseconds).toBe(180);
+      expect(cfg.lightStateSynchronizationInterval.seconds).toBe(10);
+
+      expect(await waitForMessageCount(device, 2)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 105],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 12],
+      ]);
+    });
+
+    it('disables startup and periodic sync when env is "0" while POST /midi/flip feedback still works (EARS 1.7, 4.3)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: true,
+        light2InitialOn: false,
+      });
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLightStateSyncIntervalSeconds: '0',
+      });
+      const env = requireTestEnv();
+
+      expect(env.hueBridgeStub.getRecordedCalls()).toEqual([]);
+      expect(device.receivedMessages).toEqual([]);
+
+      await postFlipAndWaitStatus(nestApp, 64, CommandStatus.PROCESSED);
+      expect(await waitForMessageCount(device, 1)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 0],
+      ]);
+    });
+
+    it('repeats unchanged signals on 1 s periodic interval and promotes external OFF->ON Hue light to Active Light (EARS 4.1, 4.2, 6.4)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: false,
+        light2InitialOn: true,
+        dimmable: true,
+      });
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLedOnVelocity: '110',
+        midiPanelLedOffVelocity: '5',
+        midiPanelLightStateSyncIntervalSeconds: '1',
+      });
+      const env = requireTestEnv();
+
+      const firstFour = (await waitForMessageCount(device, 4, 4000)).slice(
+        0,
+        4,
+      );
+      expect(firstFour).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 5],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 110],
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 5],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 110],
+      ]);
+
+      env.hueBridgeStub.setDimmableLight('hue-light-1', true, 50, {
+        name: 'Desk Lamp',
+      });
+      await waitForExactSignal(
+        device,
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 110],
+        4000,
+      );
+      await postIntensityIncreaseAndWaitBrightness(nestApp, 'hue-light-1', 60);
+    }, 10_000);
+
+    it('skips overlapping periodic ticks while a Hue Bridge GET is held across >1 s, then resumes cleanly (EARS 4.4)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: false,
+        light2InitialOn: false,
+      });
+
+      await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLightStateSyncIntervalSeconds: '1',
+      });
+      const env = requireTestEnv();
+      await waitForMessageCount(device, 2);
+
+      const gate = env.hueBridgeStub.holdNextGet('hue-light-1');
+      let callsBeforeHold = 0;
+      try {
+        await gate.arrived;
+        callsBeforeHold = env.hueBridgeStub.getCallsForLight('hue-light-1').length;
+        const heldAt = Date.now();
+        await waitForCondition(() => Date.now() - heldAt >= 1250, {
+          timeoutMs: 3000,
+          intervalMs: 25,
+          description: '1.25s to elapse while hue-light-1 GET is held',
+        });
+        expect(env.hueBridgeStub.getCallsForLight('hue-light-1').length).toBe(
+          callsBeforeHold,
+        );
+      } finally {
+        gate.release();
+        env.hueBridgeStub.releaseAllGetGates();
+      }
+
+      await waitForCondition(
+        () =>
+          env.hueBridgeStub.getCallsForLight('hue-light-1').length >=
+          callsBeforeHold + 2,
+        {
+          timeoutMs: 4000,
+          intervalMs: 25,
+          description: 'held cycle to finish and subsequent cycle to run',
+        },
+      );
+    }, 10_000);
+
+    it('runs INITIAL sync strictly before PENDING ToggleLightCommand replay so Active Light and final LED state are preserved (EARS 4.1)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: false,
+        light2InitialOn: false,
+        dimmable: true,
+      });
+
+      const pendingId = '55555555-5555-4555-8555-555555555555';
+      await seedCommandStore([
+        {
+          commandId: pendingId,
+          buttonId: 64,
+          createdAt: '2026-01-15T10:00:00.000Z',
+          status: CommandStatus.PENDING,
+        },
+      ]);
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLedOnVelocity: '95',
+        midiPanelLedOffVelocity: '8',
+        midiPanelLightStateSyncIntervalSeconds: '10',
+      });
+      const env = requireTestEnv();
+
+      await waitForPersistedStatus(pendingId, CommandStatus.PROCESSED);
+      expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(true);
+      expect(await waitForMessageCount(device, 3)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 8],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 8],
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 95],
+      ]);
+      await postIntensityIncreaseAndWaitBrightness(nestApp, 'hue-light-1', 60);
+    });
+
+    it('completes enabled startup sync with zero Hue queries and zero MIDI signals when active Button Mappings are empty (EARS 4.5)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      await writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+      ]);
+      await writeButtonMappingsFixture([]);
+      requireTestEnv().hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+
+      await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLightStateSyncIntervalSeconds: '10',
+      });
+
+      expect(requireTestEnv().hueBridgeStub.getRecordedCalls()).toEqual([]);
+      expect(device.receivedMessages).toEqual([]);
+    });
+
+    it('observes Hue state and promotes external OFF->ON light to Active Light when zero Target MIDI Output Devices are connected (EARS 4.6)', async () => {
+      const unmatchedPrefix = createUniqueMidiPortPrefix('sync-unmatched');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: false,
+        light2InitialOn: false,
+        dimmable: true,
+      });
+
+      const nestApp = await bootApplication({
+        midiOutputEnabled: 'true',
+        midiPanelOutputDeviceFilter: unmatchedPrefix,
+        midiPanelLightStateSyncIntervalSeconds: '1',
+      });
+      const env = requireTestEnv();
+
+      expect(
+        env.hueBridgeStub.getCallsForLight('hue-light-1').length,
+      ).toBeGreaterThanOrEqual(1);
+
+      env.hueBridgeStub.setDimmableLight('hue-light-1', true, 50, {
+        name: 'Desk Lamp',
+      });
+
+      const accepted = await waitForCondition(
+        async () => {
+          const res = await request(nestApp.getHttpServer())
+            .post('/midi/intensity')
+            .send({ direction: 'INCREASE' });
+          return res.status === 202 ? (res.body as unknown) : undefined;
+        },
+        {
+          timeoutMs: 4000,
+          intervalMs: 50,
+          description:
+            'periodic sync to promote hue-light-1 to Active Light with 0 MIDI outputs',
+        },
+      );
+      const acceptedPayload = assertCommandAcceptedResponsePayload(accepted);
+      await waitForIntensityPersistedStatus(
+        acceptedPayload.commandId,
+        CommandStatus.PROCESSED,
+      );
+      expect(env.hueBridgeStub.getLightBrightness('hue-light-1')).toBe(60);
+    }, 10_000);
+
+    it('isolates per-light Hue Bridge HTTP 500 failure during startup sync while illuminating healthy lights and keeping POST /midi/flip working (EARS 4.7)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: false,
+        light2InitialOn: true,
+      });
+      const env = requireTestEnv();
+      env.hueBridgeStub.failNextGet('hue-light-1', {
+        kind: 'HTTP_STATUS',
+        statusCode: 500,
+      });
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLightStateSyncIntervalSeconds: '10',
+      });
+
+      expect(await waitForMessageCount(device, 1)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 127],
+      ]);
+
+      await postFlipAndWaitStatus(nestApp, 64, CommandStatus.PROCESSED);
+      expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(true);
+      expect(await waitForMessageCount(device, 2)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 127],
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 127],
+      ]);
+    });
+
+    it('isolates disconnected MIDI Output Device during 1 s periodic sync, keeps deviceB and POST /midi/flip working, and closes cleanly (EARS 4.8)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const deviceA = await createVirtualDevice(prefix, 'a');
+      const deviceB = await createVirtualDevice(prefix, 'b');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: true,
+        light2InitialOn: false,
+      });
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLedOnVelocity: '102',
+        midiPanelLedOffVelocity: '9',
+        midiPanelLightStateSyncIntervalSeconds: '1',
+      });
+      const env = requireTestEnv();
+
+      await Promise.all([
+        waitForMessageCount(deviceA, 2),
+        waitForMessageCount(deviceB, 2),
+      ]);
+
+      deviceA.close();
+      await waitForPortUnregistered(deviceA.portName);
+      const countAAfterClose = deviceA.receivedMessages.length;
+      deviceB.clearMessages();
+
+      await Promise.all([
+        waitForExactSignal(deviceB, [NOTE_ON_CHANNEL_1_STATUS, 64, 102], 4000),
+        waitForExactSignal(deviceB, [NOTE_ON_CHANNEL_1_STATUS, 127, 9], 4000),
+      ]);
+      expect(deviceA.receivedMessages.length).toBe(countAAfterClose);
+
+      await postFlipAndWaitStatus(nestApp, 64, CommandStatus.PROCESSED);
+      expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(false);
+      await waitForExactSignal(deviceB, [NOTE_ON_CHANNEL_1_STATUS, 64, 9]);
+
+      app = undefined;
+      await expect(nestApp.close()).resolves.toBeUndefined();
+    }, 10_000);
+  });
+
+  describe('Light Reachability & Observed Light State during startup & periodic sync (EARS 4.2, 4.6, 4.9, 4.10)', () => {
+    it('delivers ledOffVelocity when unreachable with on: true during startup and 1 s periodic sync, then delivers ledOnVelocity and promotes to Active Light on reconnection enabling POST /midi/intensity (EARS 4.2, 4.9, 6.6)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: true,
+        light2InitialOn: true,
+        dimmable: true,
+      });
+      const env = requireTestEnv();
+      env.hueBridgeStub.setLightReachability(
+        'hue-light-2',
+        'connectivity_issue',
+      );
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLedOnVelocity: '108',
+        midiPanelLedOffVelocity: '7',
+        midiPanelLightStateSyncIntervalSeconds: '1',
+      });
+
+      const startupMessages = (await waitForMessageCount(device, 2)).slice(
+        0,
+        2,
+      );
+      expect(startupMessages).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 108],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 7],
+      ]);
+
+      env.hueBridgeStub.setLightReachability(
+        'hue-light-1',
+        'connectivity_issue',
+      );
+      device.clearMessages();
+      await waitForExactSignal(
+        device,
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 7],
+        4000,
+      );
+
+      env.hueBridgeStub.setLightReachability('hue-light-1', 'connected');
+      device.clearMessages();
+      await waitForExactSignal(
+        device,
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 108],
+        4000,
+      );
+      await postIntensityIncreaseAndWaitBrightness(nestApp, 'hue-light-1', 60);
+    }, 10_000);
+
+    it('promotes reconnected light to Active Light enabling POST /midi/intensity when zero Target MIDI Output Devices are connected (EARS 4.6, 4.9, 6.6)', async () => {
+      const unmatchedPrefix = createUniqueMidiPortPrefix(
+        'reachability-app-unmatched',
+      );
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: true,
+        light2InitialOn: false,
+        dimmable: true,
+      });
+      const env = requireTestEnv();
+      env.hueBridgeStub.setLightReachability(
+        'hue-light-1',
+        'connectivity_issue',
+      );
+
+      const nestApp = await bootApplication({
+        midiOutputEnabled: 'true',
+        midiPanelOutputDeviceFilter: unmatchedPrefix,
+        midiPanelLightStateSyncIntervalSeconds: '1',
+      });
+
+      const noActiveRes = await request(nestApp.getHttpServer())
+        .post('/midi/intensity')
+        .send({ direction: 'INCREASE' })
+        .expect(409)
+        .expect('Content-Type', /application\/json/);
+      assertErrorResponsePayload(noActiveRes.body, 'NO_ACTIVE_LIGHT_SELECTED');
+
+      env.hueBridgeStub.setLightReachability('hue-light-1', 'connected');
+
+      const accepted = await waitForCondition(
+        async () => {
+          const res = await request(nestApp.getHttpServer())
+            .post('/midi/intensity')
+            .send({ direction: 'INCREASE' });
+          return res.status === 202 ? (res.body as unknown) : undefined;
+        },
+        {
+          timeoutMs: 4000,
+          intervalMs: 50,
+          description:
+            'periodic sync to promote reconnected hue-light-1 to Active Light with 0 MIDI outputs',
+        },
+      );
+      const acceptedPayload = assertCommandAcceptedResponsePayload(accepted);
+      await waitForIntensityPersistedStatus(
+        acceptedPayload.commandId,
+        CommandStatus.PROCESSED,
+      );
+      expect(env.hueBridgeStub.getLightBrightness('hue-light-1')).toBe(60);
+    }, 10_000);
+
+    it('falls back to reported on.on on bulk /zigbee_connectivity HTTP 500 during startup sync without failing startup or impairing per-light HTTP 500 isolation (EARS 4.7, 4.10)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      const env = requireTestEnv();
+
+      await writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+        { id: 'hue-light-2', name: 'Studio Ceiling', isOn: false },
+        { id: 'hue-light-3', name: 'Accent Strip', isOn: true },
+      ]);
+      await writeButtonMappingsFixture([
+        { commandId: 64, name: 'Desk Lamp' },
+        { commandId: 65, name: 'Studio Ceiling' },
+        { commandId: 127, name: 'Accent Strip' },
+      ]);
+      env.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+      env.hueBridgeStub.setLight('hue-light-2', false, 'Studio Ceiling');
+      env.hueBridgeStub.setLight('hue-light-3', true, 'Accent Strip');
+      env.hueBridgeStub.failNextZigbeeConnectivityGet({
+        kind: 'HTTP_STATUS',
+        statusCode: 500,
+      });
+      env.hueBridgeStub.failNextGet('hue-light-3', {
+        kind: 'HTTP_STATUS',
+        statusCode: 500,
+      });
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLedOnVelocity: '105',
+        midiPanelLedOffVelocity: '11',
+        midiPanelLightStateSyncIntervalSeconds: '10',
+      });
+
+      expect(
+        env.hueBridgeStub.getZigbeeConnectivityCalls().length,
+      ).toBeGreaterThanOrEqual(1);
+      expect(await waitForMessageCount(device, 2)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 105],
+        [NOTE_ON_CHANNEL_1_STATUS, 65, 11],
+      ]);
+
+      await postFlipAndWaitStatus(nestApp, 127, CommandStatus.PROCESSED);
+      expect(env.hueBridgeStub.getLightOnState('hue-light-3')).toBe(false);
+      await waitForExactSignal(device, [NOTE_ON_CHANNEL_1_STATUS, 127, 11]);
+    });
+
+    it('falls back to reported on.on when per-light reachability is absent (MISSING_CONNECTIVITY_RECORD and MISSING_OWNER) during startup sync without failing startup (EARS 4.10)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const device = await createVirtualDevice(prefix, 'main');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: true,
+        light2InitialOn: true,
+      });
+      const env = requireTestEnv();
+      env.hueBridgeStub.omitLightReachability(
+        'hue-light-1',
+        'MISSING_CONNECTIVITY_RECORD',
+      );
+      env.hueBridgeStub.omitLightReachability('hue-light-2', 'MISSING_OWNER');
+
+      await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLedOnVelocity: '105',
+        midiPanelLedOffVelocity: '11',
+        midiPanelLightStateSyncIntervalSeconds: '10',
+      });
+
+      expect(
+        env.hueBridgeStub.getZigbeeConnectivityCalls().length,
+      ).toBeGreaterThanOrEqual(1);
+      expect(await waitForMessageCount(device, 2)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 105],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 105],
       ]);
     });
   });
