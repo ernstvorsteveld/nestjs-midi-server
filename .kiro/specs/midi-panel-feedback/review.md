@@ -4,42 +4,32 @@
 
 ## Current Status
 
-- **Phase / Task**: `Phase 4 — Slice 11 & Final Periodic Light State Synchronization Audit (Tasks 11.1 & 11.2)`
+- **Phase / Task**: `Phase 4 — Slice 13 (Tasks 13.1 & 13.2 — Reusable MIDI portProbe & Batch sendNoteOnIndicators)`
 - **Iteration**: `1/3`
 - **Verdict**: `PASS`
 - **Reviewed Artifacts**:
   - `.kiro/specs/midi-panel-feedback/requirements.md`
   - `.kiro/specs/midi-panel-feedback/design.md`
   - `.kiro/specs/midi-panel-feedback/tasks.md`
-  - `.kiro/specs/light-control/requirements.md`
-  - `.kiro/specs/light-control/design.md`
   - `docs/glossary.md`
   - `project.md`
-  - `AGENTS.md`
-  - `src/adapters/in/lifecycle/light-state-synchronization-scheduler.adapter.ts`
-  - `src/adapters/in/lifecycle/light-control-startup.adapter.ts`
-  - `src/adapters/in/lifecycle/midi-panel-feedback-startup.adapter.ts`
-  - `src/composition/light-control.module.ts`
-  - `src/composition/light-control.wiring.ts`
-  - `src/composition/midi-panel-feedback.module.ts`
-  - `src/composition/midi-panel-feedback.wiring.ts`
-  - `src/app.module.ts`
-  - `test/adapters/in/rest/light-control.controller.spec.ts`
+  - `src/ports/out/midi-panel-feedback/midi-output.port.ts`
+  - `src/adapters/out/midi/midi-hardware-output.adapter.ts`
+  - `src/application/midi-panel-feedback/sync-midi-panel-indicator.async-handler.ts`
+  - `test/ports/in/midi-panel-feedback/sync-midi-panel-indicator.spec.ts`
   - `test/adapters/in/lifecycle/midi-panel-feedback-startup.adapter.spec.ts`
-  - `test/architecture/hexagonal-dependencies.spec.ts`
-  - `test/architecture/testing-conventions.spec.ts`
 
 ## Static Compliance Checklist
 
 *(Mark `[x]` pass, `[ ]` fail, or `N/A` if not applicable to the current phase/task.)*
 
-- [x] **EARS & Traceability**: All 17 approved EARS criteria (`1.1`–`1.6`, `2.1`–`2.4`, `3.1`–`3.7`) are 100% preserved across `test/ports/in/midi-panel-feedback/load-panel-led-configuration.use-case.spec.ts`, `test/ports/in/midi-panel-feedback/sync-midi-panel-indicator.spec.ts`, and `test/adapters/in/lifecycle/midi-panel-feedback-startup.adapter.spec.ts` with zero weakened assertions, zero skipped tests, and zero requirement drift.
-- [x] **Strict Scope & Glossary**: Preflight passed (`project.md` has zero `<...>` placeholders and accurately documents finalized `shared/` + per-capability `light-control/` & `midi-panel-feedback/` DDD subpackages across `domain`/`ports`/`application`, driving adapters under `src/adapters/in`, technical-role driven adapters under `src/adapters/out` (`config`, `persistence`, `events`, `hue`, `midi`, `system`), and modular `src/composition/` imported by thin `src/app.module.ts`; `docs/glossary.md` Markdown table is intact; `AGENTS.md`/`extras.md` include TypeScript & NestJS rules). Legacy `test/ports/in/midi-panel-feedback.spec.ts`, `test/adapters/in/lifecycle/midi-panel-feedback.spec.ts`, and `test/architecture/architecture.spec.ts` are verified deleted; zero sensitive-file (`package.json`, `tsconfig.json`, `Dockerfile`, no `compose.yaml`) or OpenAPI/API-example (`src/api/midi-server-api.yaml`, `docs/api-examples.md`) drift.
-- [x] **DDD Rules**: Cohesive `shared/`, `light-control/`, and `midi-panel-feedback/` DDD subpackages across `domain`, `ports`, and `application` are enforced unconditionally with symmetric sibling capability isolation, zero flat catch-all files, and pure domain boundaries.
-- [x] **Hexagonal Dependencies**: Zero interim `midi-panel-feedback` allowlists remain anywhere in `test/architecture/hexagonal-dependencies.spec.ts` or `test/architecture/testing-conventions.spec.ts`. Cycle-free 4-layer dependencies, composition-root isolation, pure-TS `src/composition/*.wiring.ts`, thin `src/app.module.ts` (importing only `ConfigModule`, `SharedInfrastructureModule`, `MidiPanelFeedbackModule`, and `LightControlModule.register({ imports: [MidiPanelFeedbackModule] })`), zero `Symbol(...)` in `src/ports/out/**`, strict technical-role `src/adapters/out/**` placement (zero config loaders or registries in `persistence/`), `LoggerPort` outside `ConsoleLoggerAdapter`, and strict 1-to-1 `ports/in` -> `application` services + decoupled `*AsyncHandler`s are all enforced unconditionally repository-wide.
-- [x] **Command-First & Pagination**: No new mutating commands or collection/list queries introduced; `SyncMidiPanelIndicatorAsyncHandler` reacts via generic `InProcessAsyncEventBusAdapter.subscribe('LIGHT_TOGGLED', ...)` without implementing any `ports/in` interface, preserving `CommandId` idempotency and fault isolation.
-- N/A **OpenAPI & REST** *(if HTTP API)*: Not applicable (no HTTP endpoints, `<openapi-spec>`, generated types, or `docs/api-examples.md` changes in scope; verified untouched with zero drift).
-- [x] **TDD & Testing Rules** *(Phase 4)*: `test/architecture/testing-conventions.spec.ts` unconditionally enforces strict relative-subpath mapping (`src/ports/in/<capability>/<file>.ts` -> `test/ports/in/<capability>/<file-without-.ts>.spec.ts`), zero duplicate test basenames across `test/ports/in/**` and `test/adapters/in/**`, zero isolated unit tests in `test/application/`, `test/adapters/out/`, or `test/domain/`, zero `jest.mock`/`doMock`/`spyOn`/`fn`, zero direct `setTimeout` in `test/**/*.spec.ts` (verifying `waitForCondition` in `test/support/polling.ts`), and `FORBIDDEN_DOMAIN_BEHAVIOR_METHODS` retaining `'resolveVelocityForLightState'`, `'matchesDeviceName'`, `'isEnabled'`, and `'computeExpiration'`. Relocated/renamed `sync-midi-panel-indicator.spec.ts` and `midi-panel-feedback-startup.adapter.spec.ts` preserve 100% of EARS assertions with zero mocking, zero fixed sleeps, and zero direct domain behavior calls.
+- [x] **EARS & Traceability**: Tasks `13.1` & `13.2` align 1-to-1 with approved `design.md` and EARS `2.1`–`2.2`, `3.1`–`3.4`, `3.6`–`3.7`, `4.1`–`4.2`, `4.6`, and `4.8` across `MidiOutputPort`, `MidiHardwareOutputAdapter`, `SyncMidiPanelIndicatorAsyncHandler`, and both inbound/lifecycle test suites with zero weakened or skipped tests.
+- [x] **Strict Scope & Glossary**: Preflight verified (`project.md` has zero `<...>` placeholders; `docs/glossary.md` Markdown table intact; TypeScript & NestJS rules active). Zero unsolicited scope, zero file deletions, zero sensitive-file or OpenAPI changes, and consistent Ubiquitous Language (`NoteOnIndicatorSignal`, `MidiOutputDeviceFilter`, `ButtonId`, `PanelLedConfiguration`).
+- [x] **DDD Rules**: Pure capability boundaries preserved; `midi-panel-feedback/` has zero imports from `light-control/`, uses typed domain VOs and `ReadonlyArray<NoteOnIndicatorSignal>`, and contains zero banned terms.
+- [x] **Hexagonal Dependencies**: `MidiOutputPort` (`src/ports/out/midi-panel-feedback/midi-output.port.ts`) is a pure TypeScript interface (zero `Symbol` exports, depends only on `domain/model`); `MidiHardwareOutputAdapter` (`src/adapters/out/midi/midi-hardware-output.adapter.ts`) is pure TypeScript (zero `@nestjs/*`, zero raw `console.*`, logs strictly via `LoggerPort`), implements lazy reusable `portProbe` (closed/recreated on error and closed/cleared in `closePorts()`), single-probe batch `sendNoteOnIndicators` with stale-port pruning and per-port/per-signal `try/catch` fault isolation, and `sendNoteOnIndicator` delegation; `SyncMidiPanelIndicatorAsyncHandler` implements zero `ports/in` interfaces, records positive-velocity self-echo entries inside per-observation `try/catch` with `hasConnectedTargetDevices()` guards strictly before a single `sendNoteOnIndicators(signals)` batch call, and isolates all errors via `LoggerPort`.
+- [x] **Command-First & Pagination**: No new mutating commands or collection queries introduced; `SyncMidiPanelIndicatorAsyncHandler` preserves `CommandId` idempotency (`inFlightCommandIds` + bounded FIFO `processedCommandIds`) on `LightToggledEvent` and full-refresh batch delivery on `MappedLightStatesSynchronizedEvent`.
+- N/A **OpenAPI & REST** *(if HTTP API)*: Not applicable (no HTTP endpoints, `<openapi-spec>`, or `docs/api-examples.md` changes in scope).
+- [x] **TDD & Testing Rules** *(Phase 4)*: Both `test/ports/in/midi-panel-feedback/sync-midi-panel-indicator.spec.ts` and `test/adapters/in/lifecycle/midi-panel-feedback-startup.adapter.spec.ts` drive real inbound boundaries and real `AppModule` over real `MidiVirtualDeviceStub` ports and `HueBridgeHttpStub` with zero mocking (`jest.mock`/`spyOn`/`fn`), zero direct `setTimeout` sleeps (polling via `waitForCondition` / `waitForMessageCount` / `waitForPortUnregistered`), zero direct domain behavior calls, full 3-button ascending `ButtonId` batch delivery + self-echo suppression + mid-run disconnect pruning + `closeMidiOutputPorts()` / `app.close()` teardown coverage.
 
 ## Blocking Findings
 
@@ -83,3 +73,6 @@ None.
 | `Phase 2 Update: design.md (Light Reachability & Observed Light State)` | `1/3` | `PASS` | Audited `midi-panel-feedback/design.md` against EARS `4.2`, `4.6`, `4.9`, `4.10`, `docs/glossary.md`, and DDD/Hexagonal/testing rules; upstream Observed Light State resolution via shared `MappedLightStatesSynchronizedEvent` preserves zero `light-control` imports and zero `midi-panel-feedback` production changes, with full real-transport MIDI + `HueBridgeHttpStub` + warning-observer test coverage and `FORBIDDEN_DOMAIN_BEHAVIOR_METHODS` sync passing with zero blocking findings. |
 | `Phase 3 Update: tasks.md (Light Reachability & Observed Light State)` | `1/3` | `PASS` | Completed `[x]` Slices 1–11 untouched; appended Slice 12 (`12.1`–`12.2`) delivers 100% EARS `4.2`, `4.6`, `4.9`, `4.10` coverage in strict cross-capability Red-before-Green sequence (`18.1 -> 12.1 -> 18.2 -> 12.2`) with zero `midi-panel-feedback` production edits, real `MidiVirtualDeviceStub` + `HueBridgeHttpStub` + `recordedWarnings` + real-`AppModule` `getZigbeeConnectivityCalls()` Red assertions, zero mocking/sleeps, zero file deletions, and zero sensitive-file/OpenAPI changes. |
 | `Phase 4 — Slice 12 (Tasks 12.1 & 12.2 — Final Light Reachability Audit)` | `2/3` | `PASS` | Final cross-capability adversarial static audit (including Iteration 2/3 re-audit of `waitForIntensityPersistedStatus` teardown-race fix in `midi-panel-feedback-startup.adapter.spec.ts`) passed with zero blocking findings and zero `midi-panel-feedback` production edits: 100% of EARS `4.2`, `4.6`, `4.9`, `4.10` (and `6.6` reconnection Active Light promotion) verified over real `MidiVirtualDeviceStub` and wire-level `HueBridgeHttpStub` with zero mocks and zero fixed sleeps. |
+| `Phase 2 Update: design.md (Operational, Hardware & Container Hardening)` | `1/3` | `PASS` | Audited reusable `portProbe` lifecycle, batch `MidiOutputPort.sendNoteOnIndicators`, `SyncMidiPanelIndicatorAsyncHandler` pre-send echo batching + fault isolation, `OnModuleDestroy` `SIGTERM`/`SIGINT` teardown, and bulk `/light` test alignment against EARS `1.1`–`4.10`, `docs/glossary.md`, and DDD/Hexagonal/testing rules; passed with zero blocking findings. |
+| `Phase 3 Update: tasks.md (Operational & Hardware MIDI Output Hardening)` | `1/3` | `PASS` | Completed `[x]` Slices 1–12 untouched; appended Slice 13 (`13.1`–`13.2`) executes first (Step 1 of 2 before `light-control` Slice 19), aligns 1-to-1 with approved `design.md` (`MidiOutputPort.sendNoteOnIndicators`, reusable lazy `portProbe`, single-probe batch delivery with pre-send self-echo registration & per-port/per-signal fault isolation, and clean `closePorts()`/`OnModuleDestroy` teardown), preserves EARS `2.1`–`2.2`/`3.1`–`3.4`/`3.6`–`3.7`/`4.1`–`4.2`/`4.6`/`4.8` with real `MidiVirtualDeviceStub` tests and zero mocks/sleeps/deletions/sensitive-file changes. |
+| `Phase 4 — Slice 13 (Tasks 13.1 & 13.2)` | `1/3` | `PASS` | Static audit of `MidiOutputPort.sendNoteOnIndicators`, reusable lazy `portProbe` + single-probe batch delivery with stale-port pruning & per-port/per-signal fault isolation in `MidiHardwareOutputAdapter`, pre-send self-echo batching in `SyncMidiPanelIndicatorAsyncHandler`, and multi-button batch/disconnect/teardown tests in `sync-midi-panel-indicator.spec.ts` and `midi-panel-feedback-startup.adapter.spec.ts` passed across all EARS (`2.1`–`2.2`, `3.1`–`3.4`, `3.6`–`3.7`, `4.1`–`4.2`, `4.6`, `4.8`), DDD, hexagonal, and zero-mock testing rules with zero blocking findings. |

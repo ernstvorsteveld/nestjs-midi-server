@@ -61,6 +61,19 @@ export function resolveBooleanEnvFlag(
   return value.toLowerCase() !== 'false';
 }
 
+export function resolvePositiveIntEnv(
+  configService: EnvValueReader,
+  key: string,
+  defaultValue: number,
+): number {
+  const value = resolveOptionalEnvString(configService, key);
+  if (value === undefined || !/^\d+$/.test(value)) {
+    return defaultValue;
+  }
+  const parsed = Number.parseInt(value, 10);
+  return parsed > 0 && Number.isSafeInteger(parsed) ? parsed : defaultValue;
+}
+
 export function resolveMidiOutputEnabled(
   configService: EnvValueReader,
 ): boolean {

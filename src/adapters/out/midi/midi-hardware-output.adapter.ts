@@ -39,6 +39,7 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
   private readonly midiOutputEnabled: boolean;
   private targetOutputDeviceFilter: MidiOutputDeviceFilter | undefined;
   private connectedPorts: ConnectedMidiOutputPort[] = [];
+  private portProbe: midi.Output | undefined;
 
   public constructor(
     options: MidiHardwareOutputAdapterOptions,
@@ -140,15 +141,15 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
   }
 
   public sendNoteOnIndicator(signal: NoteOnIndicatorSignal): Promise<void> {
-    if (this.connectedPorts.length === 0) {
+    return this.sendNoteOnIndicators([signal]);
+  }
+
+  public sendNoteOnIndicators(
+    signals: ReadonlyArray<NoteOnIndicatorSignal>,
+  ): Promise<void> {
+    if (signals.length === 0 || this.connectedPorts.length === 0) {
       return Promise.resolve();
     }
-
-    const message: midi.MidiMessage = [
-      NOTE_ON_CHANNEL_1_STATUS,
-      signal.buttonId.value,
-      signal.velocity.value,
-    ];
 
     let activePortNames: ReadonlySet<string> | undefined;
     try {
@@ -162,30 +163,25 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
     }
 
     const portsSnapshot = [...this.connectedPorts];
+    const livePorts: ConnectedMidiOutputPort[] = [];
     const stalePorts = new Set<ConnectedMidiOutputPort>();
 
     for (const entry of portsSnapshot) {
-      try {
-        if (
-          activePortNames !== undefined &&
-          !activePortNames.has(entry.portName)
-        ) {
-          stalePorts.add(entry);
-          try {
-            entry.output.closePort();
-          } catch {
-            // Ignore native close errors while pruning disconnected MIDI output port.
-          }
-          throw new Error(
-            `MIDI output port '${entry.portName}' (index ${entry.portIndex}) is no longer connected`,
-          );
+      if (
+        activePortNames !== undefined &&
+        !activePortNames.has(entry.portName)
+      ) {
+        stalePorts.add(entry);
+        try {
+          entry.output.closePort();
+        } catch {
+          // Ignore native close errors while pruning disconnected MIDI output port.
         }
-
-        entry.output.sendMessage(message);
-      } catch (error: unknown) {
         this.logger.error(
-          `[MidiHardwareOutputAdapter] Failed to deliver Note On indicator [${message.join(', ')}] to MIDI output port '${entry.portName}' (index ${entry.portIndex}): ${this.formatError(error)}`,
+          `[MidiHardwareOutputAdapter] Failed to deliver Note On indicator batch (${signals.length} signal(s)) to MIDI output port '${entry.portName}' (index ${entry.portIndex}): MIDI output port '${entry.portName}' (index ${entry.portIndex}) is no longer connected`,
         );
+      } else {
+        livePorts.push(entry);
       }
     }
 
@@ -195,14 +191,32 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
       );
     }
 
+    if (livePorts.length === 0) {
+      return Promise.resolve();
+    }
+
+    for (const signal of signals) {
+      const message: midi.MidiMessage = [
+        NOTE_ON_CHANNEL_1_STATUS,
+        signal.buttonId.value,
+        signal.velocity.value,
+      ];
+
+      for (const entry of livePorts) {
+        try {
+          entry.output.sendMessage(message);
+        } catch (error: unknown) {
+          this.logger.error(
+            `[MidiHardwareOutputAdapter] Failed to deliver Note On indicator [${message.join(', ')}] to MIDI output port '${entry.portName}' (index ${entry.portIndex}): ${this.formatError(error)}`,
+          );
+        }
+      }
+    }
+
     return Promise.resolve();
   }
 
   public closePorts(): void {
-    if (this.connectedPorts.length === 0) {
-      return;
-    }
-
     const portsToClose = this.connectedPorts;
     this.connectedPorts = [];
 
@@ -215,10 +229,15 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
         );
       }
     }
+
+    this.closePortProbe();
   }
 
   private enumerateOutputPorts(): ReadonlyArray<DiscoveredMidiOutputPort> {
-    const probe = new midi.Output();
+    if (this.portProbe === undefined) {
+      this.portProbe = new midi.Output();
+    }
+    const probe = this.portProbe;
     try {
       const count = probe.getPortCount();
       const ports: DiscoveredMidiOutputPort[] = [];
@@ -229,12 +248,22 @@ export class MidiHardwareOutputAdapter implements MidiOutputPort {
         });
       }
       return ports;
-    } finally {
-      try {
-        probe.closePort();
-      } catch {
-        // Ignore cleanup error on temporary enumeration probe.
-      }
+    } catch (error: unknown) {
+      this.closePortProbe();
+      throw error;
+    }
+  }
+
+  private closePortProbe(): void {
+    const probe = this.portProbe;
+    this.portProbe = undefined;
+    if (probe === undefined) {
+      return;
+    }
+    try {
+      probe.closePort();
+    } catch {
+      // Ignore native close errors on enumeration probe.
     }
   }
 

@@ -1,1 +1,26 @@
+# Version control
+.git
+.gitignore
+
+# Agent & spec files
+.agents
+.kiro
+
+# Environment & secrets
+.env*
+
+# Build, generated, dependency, test & runtime artifacts
 node_modules
+dist
+generated/
+test
+coverage
+*.log
+.device_info/*-commands.json
+.device_info/*.tmp
+
+# IDE & OS files
+.idea
+.vscode
+*.iml
+.DS_Store

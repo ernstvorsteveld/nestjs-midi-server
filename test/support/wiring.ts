@@ -51,6 +51,9 @@ export interface IntensityControlConfigOverrides {
 
 export interface LightControlTestHarnessOptions {
   readonly hueApplicationKey?: string;
+  readonly allowInsecureTls?: boolean;
+  readonly timeoutMs?: number;
+  readonly useSelfSignedHttps?: boolean;
   readonly rawIncreaseButtonId?: string;
   readonly rawDecreaseButtonId?: string;
   readonly rawIntensityStep?: string;
@@ -106,6 +109,10 @@ export class LightControlTestHarness {
     hueBridgeStub: HueBridgeHttpStub,
     hueApplicationKey: string,
     intensityConfigOverrides: IntensityControlConfigOverrides,
+    hueBridgeOptions: {
+      readonly allowInsecureTls?: boolean;
+      readonly timeoutMs?: number;
+    },
   ) {
     this.workspace = workspace;
     this.hueBridgeStub = hueBridgeStub;
@@ -144,6 +151,12 @@ export class LightControlTestHarness {
       hueBridgeConfig: {
         baseUrl: this.hueBridgeStub.baseUrl,
         applicationKey: this.hueApplicationKey,
+        ...(hueBridgeOptions.timeoutMs !== undefined
+          ? { timeoutMs: hueBridgeOptions.timeoutMs }
+          : {}),
+        ...(hueBridgeOptions.allowInsecureTls !== undefined
+          ? { allowInsecureTls: hueBridgeOptions.allowInsecureTls }
+          : {}),
       },
       eventBus: this._eventBus,
       clock: this._clock,
@@ -160,6 +173,7 @@ export class LightControlTestHarness {
     const workspace = await TempLightControlWorkspace.create();
     const hueBridgeStub = new HueBridgeHttpStub({
       expectedApplicationKey: hueApplicationKey,
+      protocol: options.useSelfSignedHttps === true ? 'https' : 'http',
     });
 
     try {
@@ -178,6 +192,10 @@ export class LightControlTestHarness {
         rawDecreaseButtonId: options.rawDecreaseButtonId,
         rawIntensityStep: options.rawIntensityStep,
         unreadable: options.unreadableIntensityConfig,
+      },
+      {
+        allowInsecureTls: options.allowInsecureTls,
+        timeoutMs: options.timeoutMs,
       },
     );
   }

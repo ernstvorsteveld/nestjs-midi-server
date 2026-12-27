@@ -373,11 +373,8 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
     testSupport.hueBridgeStub.setLight('hue-light-3', false, 'Accent Strip');
     await testSupport.loadLightControlConfigurationUseCase.execute();
 
-    // No prior last-known state + failed query on hue-light-3 must NOT select an Active Light.
-    testSupport.hueBridgeStub.failNextGet('hue-light-3', {
-      kind: 'HTTP_STATUS',
-      statusCode: 500,
-    });
+    // No prior last-known state + omitted hue-light-3 in bulk /light must NOT select an Active Light.
+    testSupport.hueBridgeStub.omitLightFromBulkGet('hue-light-3');
     const firstPeriodic = expectCompleted(
       await testSupport.synchronizeMappedLightStatesUseCase.execute({
         phase: LightStateSynchronizationPhase.PERIODIC,
@@ -388,8 +385,11 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
       'hue-light-3',
     ]);
 
-    // External OFF -> ON promotes hue-light-2; hue-light-3 baseline becomes OFF without promoting.
+    // Restore bulk entries; external OFF -> ON promotes hue-light-2; hue-light-3 baseline becomes OFF without promoting.
+    testSupport.hueBridgeStub.clearLights();
+    testSupport.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
     testSupport.hueBridgeStub.setLight('hue-light-2', true, 'Studio Ceiling');
+    testSupport.hueBridgeStub.setLight('hue-light-3', false, 'Accent Strip');
     const promoted = expectCompleted(
       await testSupport.synchronizeMappedLightStatesUseCase.execute({
         phase: LightStateSynchronizationPhase.PERIODIC,
@@ -413,10 +413,7 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
     // External ON -> OFF on hue-light-1 & hue-light-2 + failed query on hue-light-3 preserve Active Light.
     testSupport.hueBridgeStub.setLight('hue-light-1', false, 'Desk Lamp');
     testSupport.hueBridgeStub.setLight('hue-light-2', false, 'Studio Ceiling');
-    testSupport.hueBridgeStub.failNextGet('hue-light-3', {
-      kind: 'HTTP_STATUS',
-      statusCode: 500,
-    });
+    testSupport.hueBridgeStub.corruptLightInBulkGet('hue-light-3');
     const turnedOff = expectCompleted(
       await testSupport.synchronizeMappedLightStatesUseCase.execute({
         phase: LightStateSynchronizationPhase.PERIODIC,
@@ -471,11 +468,11 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
     await waitForSynchronizedEventCount(testSupport, 1);
     testSupport.clearSynchronizedEvents();
 
-    // Externally turn hue-light-1 ON, then hold periodic sync's GET after it captures ON.
+    // Externally turn hue-light-1 ON, then hold periodic sync's bulk GET after it captures ON.
     testSupport.hueBridgeStub.setDimmableLight('hue-light-1', true, 70, {
       name: 'Desk Lamp',
     });
-    const syncGetGate = testSupport.hueBridgeStub.holdNextGet('hue-light-1');
+    const syncGetGate = testSupport.hueBridgeStub.holdNextLightsBulkGet();
     const syncPromise =
       testSupport.synchronizeMappedLightStatesUseCase.execute({
         phase: LightStateSynchronizationPhase.PERIODIC,
@@ -543,7 +540,7 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
     testSupport.clearSynchronizedEvents();
 
     testSupport.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
-    const syncGetGate = testSupport.hueBridgeStub.holdNextGet('hue-light-1');
+    const syncGetGate = testSupport.hueBridgeStub.holdNextLightsBulkGet();
     const syncPromise =
       testSupport.synchronizeMappedLightStatesUseCase.execute({
         phase: LightStateSynchronizationPhase.PERIODIC,
@@ -594,7 +591,7 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
     testSupport.hueBridgeStub.setLight('hue-light-2', false, 'Studio Ceiling');
     await testSupport.loadLightControlConfigurationUseCase.execute();
 
-    const gate = testSupport.hueBridgeStub.holdNextGet('hue-light-1');
+    const gate = testSupport.hueBridgeStub.holdNextLightsBulkGet();
     const firstSyncPromise =
       testSupport.synchronizeMappedLightStatesUseCase.execute({
         phase: LightStateSynchronizationPhase.PERIODIC,
@@ -613,8 +610,9 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
           phase: LightStateSynchronizationPhase.PERIODIC,
         });
       expect(
-        testSupport.hueBridgeStub.getCallsForLight('hue-light-2'),
-      ).toHaveLength(0);
+        testSupport.hueBridgeStub.getZigbeeConnectivityCalls(),
+      ).toHaveLength(1);
+      expect(testSupport.hueBridgeStub.getLightsBulkCalls()).toHaveLength(0);
     } finally {
       gate.release();
     }
@@ -626,12 +624,16 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
 
     const firstResult = expectCompleted(await firstSyncPromise);
     expect(firstResult.synchronizedObservations).toHaveLength(2);
+    expect(testSupport.hueBridgeStub.getZigbeeConnectivityCalls()).toHaveLength(
+      1,
+    );
+    expect(testSupport.hueBridgeStub.getLightsBulkCalls()).toHaveLength(1);
     expect(
       testSupport.hueBridgeStub.getCallsForLight('hue-light-1'),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     expect(
       testSupport.hueBridgeStub.getCallsForLight('hue-light-2'),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
 
     const subsequentResult = expectCompleted(
       await testSupport.synchronizeMappedLightStatesUseCase.execute({
@@ -676,7 +678,7 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
     );
   });
 
-  it('queries each unique mapped Hue Light once and isolates per-light Hue Bridge HTTP 500 failures from remaining lights and published events (EARS 6.4, 6.5)', async () => {
+  it('isolates omitted and malformed per-light entries in bulk GET /clip/v2/resource/light from remaining mapped lights and published events without per-light fallback calls (EARS 4.7, 6.4, 6.5, 6.6)', async () => {
     const testSupport = requireSupport();
     await testSupport.writeLightCatalogFixture([
       { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
@@ -694,10 +696,7 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
     testSupport.hueBridgeStub.setLight('hue-light-3', false, 'Studio Ceiling');
     await testSupport.loadLightControlConfigurationUseCase.execute();
 
-    testSupport.hueBridgeStub.failNextGet('hue-light-2', {
-      kind: 'HTTP_STATUS',
-      statusCode: 500,
-    });
+    testSupport.hueBridgeStub.omitLightFromBulkGet('hue-light-2');
 
     const partialResult = expectCompleted(
       await testSupport.synchronizeMappedLightStatesUseCase.execute({
@@ -705,9 +704,15 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
       }),
     );
 
+    expect(testSupport.hueBridgeStub.getZigbeeConnectivityCalls()).toHaveLength(
+      1,
+    );
+    expect(testSupport.hueBridgeStub.getLightsBulkCalls()).toHaveLength(1);
     expect(
-      testSupport.hueBridgeStub.getCallsForLight('hue-light-1'),
-    ).toHaveLength(1);
+      testSupport.hueBridgeStub
+        .getRecordedCalls()
+        .filter((call) => call.lightId !== undefined),
+    ).toEqual([]);
     expect(partialResult.failedLightIds.map((id) => id.value)).toEqual([
       'hue-light-2',
     ]);
@@ -728,44 +733,92 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
       { buttonId: 70, lightId: 'hue-light-1', lightState: 'ON' },
     ]);
 
-    // When all mapped Hue Bridge queries fail, Active Light stays untouched and no event is published.
+    // Corrupting hue-light-3 in bulk /light isolates both omitted hue-light-2 and malformed hue-light-3 while hue-light-1 still synchronizes.
     testSupport.clearSynchronizedEvents();
-    testSupport.hueBridgeStub.failNextGet('hue-light-1', {
-      kind: 'HTTP_STATUS',
-      statusCode: 500,
-    });
-    testSupport.hueBridgeStub.failNextGet('hue-light-2', {
-      kind: 'HTTP_STATUS',
-      statusCode: 500,
-    });
-    testSupport.hueBridgeStub.failNextGet('hue-light-3', {
-      kind: 'HTTP_STATUS',
-      statusCode: 500,
-    });
-
-    const allFailed = expectCompleted(
+    testSupport.hueBridgeStub.corruptLightInBulkGet('hue-light-3');
+    const corruptedResult = expectCompleted(
       await testSupport.synchronizeMappedLightStatesUseCase.execute({
         phase: LightStateSynchronizationPhase.PERIODIC,
       }),
     );
-    expect(allFailed.synchronizedObservations).toEqual([]);
-    expect(allFailed.failedLightIds.map((id) => id.value)).toEqual([
-      'hue-light-1',
+    expect(corruptedResult.failedLightIds.map((id) => id.value)).toEqual([
       'hue-light-2',
       'hue-light-3',
     ]);
-    expect(allFailed.activeLightId).toBeUndefined();
-
-    // Sentinel sync confirms no event was emitted for the all-failed cycle.
-    await testSupport.synchronizeMappedLightStatesUseCase.execute({
-      phase: LightStateSynchronizationPhase.PERIODIC,
-    });
+    expect(
+      summarizeObservations(corruptedResult.synchronizedObservations),
+    ).toEqual([
+      { buttonId: 64, lightId: 'hue-light-1', lightState: 'ON' },
+      { buttonId: 70, lightId: 'hue-light-1', lightState: 'ON' },
+    ]);
     await waitForSynchronizedEventCount(testSupport, 1);
-    expect(testSupport.synchronizedEvents).toHaveLength(1);
-    expect(testSupport.synchronizedEvents[0].observations).toHaveLength(4);
+    expect(
+      summarizeObservations(testSupport.synchronizedEvents[0].observations),
+    ).toEqual([
+      { buttonId: 64, lightId: 'hue-light-1', lightState: 'ON' },
+      { buttonId: 70, lightId: 'hue-light-1', lightState: 'ON' },
+    ]);
   });
 
-  it('issues exactly one bulk GET /clip/v2/resource/zigbee_connectivity per sync cycle and zero calls on empty mappings, toggle, or intensity commands (EARS 6.5, 6.6)', async () => {
+  const bulkLightsFailureCases: ReadonlyArray<{
+    readonly label: string;
+    readonly failure: HueStubFailureMode;
+  }> = [
+    { label: 'HTTP 500 error', failure: { kind: 'HTTP_STATUS', statusCode: 500 } },
+    { label: 'connection error', failure: { kind: 'CONNECTION_ERROR' } },
+    { label: 'invalid JSON body', failure: { kind: 'MALFORMED_BODY', body: '{bad-json' } },
+    {
+      label: 'malformed JSON object ({ unexpected: true })',
+      failure: { kind: 'MALFORMED_BODY', body: JSON.stringify({ unexpected: true }) },
+    },
+  ];
+
+  it.each(bulkLightsFailureCases)(
+    'fails all requested mapped lights without per-light fallback calls or published events when bulk GET /clip/v2/resource/light fails with $label (EARS 4.7, 6.5)',
+    async ({ failure }) => {
+      const testSupport = requireSupport();
+      await testSupport.writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+        { id: 'hue-light-2', name: 'Studio Ceiling', isOn: false },
+      ]);
+      await testSupport.writeButtonMappingsFixture([
+        { commandId: 64, name: 'Desk Lamp' },
+        { commandId: 65, name: 'Studio Ceiling' },
+      ]);
+      testSupport.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+      testSupport.hueBridgeStub.setLight('hue-light-2', false, 'Studio Ceiling');
+      await testSupport.loadLightControlConfigurationUseCase.execute();
+
+      testSupport.hueBridgeStub.failNextLightsBulkGet(failure);
+      const failed = expectCompleted(
+        await testSupport.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.PERIODIC,
+        }),
+      );
+      expect(failed.synchronizedObservations).toEqual([]);
+      expect(failed.failedLightIds.map((id) => id.value)).toEqual([
+        'hue-light-1',
+        'hue-light-2',
+      ]);
+      expect(failed.activeLightId).toBeUndefined();
+      expect(testSupport.hueBridgeStub.getLightsBulkCalls()).toHaveLength(1);
+      expect(
+        testSupport.hueBridgeStub
+          .getRecordedCalls()
+          .filter((call) => call.lightId !== undefined),
+      ).toEqual([]);
+
+      // Sentinel sync drains the bus to confirm no event fired for the failed cycle.
+      await testSupport.synchronizeMappedLightStatesUseCase.execute({
+        phase: LightStateSynchronizationPhase.PERIODIC,
+      });
+      await waitForSynchronizedEventCount(testSupport, 1);
+      expect(testSupport.synchronizedEvents).toHaveLength(1);
+      expect(testSupport.synchronizedEvents[0].observations).toHaveLength(2);
+    },
+  );
+
+  it('issues exactly 2 bulk GET calls (/zigbee_connectivity + /light) and 0 per-light GET calls per sync cycle, and zero bulk calls on empty mappings, toggle, or intensity commands (EARS 4.2, 6.5, 6.6)', async () => {
     const testSupport = requireSupport();
     await testSupport.writeLightCatalogFixture([
       {
@@ -813,16 +866,33 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
       applicationKey: testSupport.hueApplicationKey,
       statusCode: 200,
     });
+    const bulkLightCalls = testSupport.hueBridgeStub.getLightsBulkCalls();
+    expect(bulkLightCalls).toHaveLength(1);
+    expect(bulkLightCalls[0]).toMatchObject({
+      method: 'GET',
+      path: '/clip/v2/resource/light',
+      lightId: undefined,
+      applicationKey: testSupport.hueApplicationKey,
+      statusCode: 200,
+    });
+    expect(testSupport.hueBridgeStub.getRecordedCalls()).toHaveLength(2);
+    expect(testSupport.hueBridgeStub.getCallsForLight('hue-light-1')).toEqual(
+      [],
+    );
+    expect(testSupport.hueBridgeStub.getCallsForLight('hue-light-2')).toEqual(
+      [],
+    );
 
-    // Toggle command -> zero /zigbee_connectivity calls
+    // Toggle command -> zero bulk calls
     testSupport.hueBridgeStub.clearRecordedCalls();
     const toggled = await testSupport.submitToggleLightCommandUseCase.execute({
       buttonId: ButtonId.create(64),
     });
     await waitForToggleProcessed(testSupport, toggled.commandId.value);
     expect(testSupport.hueBridgeStub.getZigbeeConnectivityCalls()).toEqual([]);
+    expect(testSupport.hueBridgeStub.getLightsBulkCalls()).toEqual([]);
 
-    // Intensity adjustment command -> zero /zigbee_connectivity calls
+    // Intensity adjustment command -> zero bulk calls
     testSupport.hueBridgeStub.clearRecordedCalls();
     const adjusted =
       await testSupport.submitAdjustLightIntensityCommandUseCase.execute({
@@ -830,6 +900,7 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
       });
     await waitForIntensityProcessed(testSupport, adjusted.commandId.value);
     expect(testSupport.hueBridgeStub.getZigbeeConnectivityCalls()).toEqual([]);
+    expect(testSupport.hueBridgeStub.getLightsBulkCalls()).toEqual([]);
   });
 
   it('resolves unreachable statuses (connectivity_issue, disconnected, unidirectional_incoming) with on: true to Observed Light State OFF while connected lights reflect reported on.on (EARS 6.6)', async () => {
@@ -1039,7 +1110,7 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
   ];
 
   it.each(bulkConnectivityFailureCases)(
-    'logs exactly one warning per cycle and falls back to reported on.on while isolating per-light HTTP 500 failures when bulk /zigbee_connectivity fails with $label (EARS 6.5, 6.6)',
+    'logs exactly one warning per cycle and falls back to reported on.on while isolating omitted per-light bulk entries when bulk /zigbee_connectivity fails with $label (EARS 4.7, 6.5, 6.6)',
     async ({ failure }) => {
       const testSupport = requireSupport();
       await testSupport.writeLightCatalogFixture([
@@ -1063,10 +1134,7 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
 
       testSupport.clearRecordedWarnings();
       testSupport.hueBridgeStub.failNextZigbeeConnectivityGet(failure);
-      testSupport.hueBridgeStub.failNextGet('hue-light-3', {
-        kind: 'HTTP_STATUS',
-        statusCode: 500,
-      });
+      testSupport.hueBridgeStub.omitLightFromBulkGet('hue-light-3');
 
       const result = expectCompleted(
         await testSupport.synchronizeMappedLightStatesUseCase.execute({
@@ -1077,6 +1145,10 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
       expect(
         testSupport.hueBridgeStub.getZigbeeConnectivityCalls(),
       ).toHaveLength(1);
+      expect(testSupport.hueBridgeStub.getLightsBulkCalls()).toHaveLength(1);
+      expect(
+        testSupport.hueBridgeStub.getCallsForLight('hue-light-3'),
+      ).toHaveLength(0);
       expect(testSupport.recordedWarnings).toHaveLength(1);
       expect(result.failedLightIds.map((id) => id.value)).toEqual([
         'hue-light-3',
@@ -1186,5 +1258,114 @@ describe('SynchronizeMappedLightStatesUseCase (Inbound Port)', () => {
       { buttonId: 66, lightId: 'hue-light-3', lightState: 'OFF' },
     ]);
     expect(testSupport.recordedWarnings).toHaveLength(2);
+  });
+
+  it('enforces timeoutMs cleanly without hanging when Hue Bridge bulk sync exceeds timeout and recovers afterward (EARS 4.7, 6.5)', async () => {
+    const timedHarness = await LightControlTestHarness.create({
+      timeoutMs: 120,
+    });
+    try {
+      await timedHarness.writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+        { id: 'hue-light-2', name: 'Studio Ceiling', isOn: false },
+      ]);
+      await timedHarness.writeButtonMappingsFixture([
+        { commandId: 64, name: 'Desk Lamp' },
+        { commandId: 65, name: 'Studio Ceiling' },
+      ]);
+      timedHarness.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+      timedHarness.hueBridgeStub.setLight('hue-light-2', false, 'Studio Ceiling');
+      await timedHarness.loadLightControlConfigurationUseCase.execute();
+
+      timedHarness.hueBridgeStub.setGetLatencyMs(400);
+      const timedOut = expectCompleted(
+        await timedHarness.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        }),
+      );
+      expect(timedOut.synchronizedObservations).toEqual([]);
+      expect(timedOut.failedLightIds.map((id) => id.value)).toEqual([
+        'hue-light-1',
+        'hue-light-2',
+      ]);
+
+      timedHarness.hueBridgeStub.setGetLatencyMs(0);
+      const recovered = expectCompleted(
+        await timedHarness.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        }),
+      );
+      expect(recovered.failedLightIds).toEqual([]);
+      expect(timedHarness.hueBridgeStub.getLightsBulkCalls()).toHaveLength(1);
+    } finally {
+      await timedHarness.dispose();
+    }
+  });
+
+  it('succeeds against self-signed HTTPS when allowInsecureTls is true and rejects cleanly when allowInsecureTls is false (EARS 4.2, 4.7, 6.5)', async () => {
+    const insecureHarness = await LightControlTestHarness.create({
+      useSelfSignedHttps: true,
+      allowInsecureTls: true,
+    });
+    try {
+      await insecureHarness.writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+      ]);
+      await insecureHarness.writeButtonMappingsFixture([
+        { commandId: 64, name: 'Desk Lamp' },
+      ]);
+      insecureHarness.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+      await insecureHarness.loadLightControlConfigurationUseCase.execute();
+
+      const synced = expectCompleted(
+        await insecureHarness.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        }),
+      );
+      expect(synced.failedLightIds).toEqual([]);
+      expect(summarizeObservations(synced.synchronizedObservations)).toEqual([
+        { buttonId: 64, lightId: 'hue-light-1', lightState: 'ON' },
+      ]);
+      expect(insecureHarness.hueBridgeStub.getLightsBulkCalls()).toHaveLength(1);
+
+      const toggled =
+        await insecureHarness.submitToggleLightCommandUseCase.execute({
+          buttonId: ButtonId.create(64),
+        });
+      await waitForToggleProcessed(insecureHarness, toggled.commandId.value);
+      expect(
+        insecureHarness.hueBridgeStub.getLightOnState('hue-light-1'),
+      ).toBe(false);
+    } finally {
+      await insecureHarness.dispose();
+    }
+
+    const strictHarness = await LightControlTestHarness.create({
+      useSelfSignedHttps: true,
+      allowInsecureTls: false,
+    });
+    try {
+      await strictHarness.writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+      ]);
+      await strictHarness.writeButtonMappingsFixture([
+        { commandId: 64, name: 'Desk Lamp' },
+      ]);
+      strictHarness.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+      await strictHarness.loadLightControlConfigurationUseCase.execute();
+
+      const rejected = expectCompleted(
+        await strictHarness.synchronizeMappedLightStatesUseCase.execute({
+          phase: LightStateSynchronizationPhase.INITIAL,
+        }),
+      );
+      expect(rejected.synchronizedObservations).toEqual([]);
+      expect(rejected.failedLightIds.map((id) => id.value)).toEqual([
+        'hue-light-1',
+      ]);
+      expect(strictHarness.hueBridgeStub.getLightsBulkCalls()).toEqual([]);
+    } finally {
+      await strictHarness.dispose();
+    }
   });
 });

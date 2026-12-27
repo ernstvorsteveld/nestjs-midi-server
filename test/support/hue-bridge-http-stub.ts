@@ -1,9 +1,14 @@
+import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import {
-  createServer,
+  createServer as createHttpServer,
   type IncomingMessage,
-  type Server,
+  type Server as HttpServer,
   type ServerResponse,
 } from 'node:http';
+import {
+  createServer as createHttpsServer,
+  type Server as HttpsServer,
+} from 'node:https';
 import type { AddressInfo } from 'node:net';
 
 export type HueStubFailureMode =
@@ -32,8 +37,11 @@ export interface RecordedHueBridgeCall {
   readonly timestamp: Date;
 }
 
+export type HueStubProtocol = 'http' | 'https';
+
 export interface HueBridgeHttpStubOptions {
   readonly expectedApplicationKey?: string;
+  readonly protocol?: HueStubProtocol;
 }
 
 export interface StubLightDimmingConfig {
@@ -77,17 +85,160 @@ interface StubLightRecord {
   rawDimmingOverride: unknown;
 }
 
+const LIGHTS_BULK_RESOURCE_PATH = '/clip/v2/resource/light';
 const LIGHT_RESOURCE_PATH_PATTERN = /^\/clip\/v2\/resource\/light\/([^/]+)$/;
 const ZIGBEE_CONNECTIVITY_RESOURCE_PATH =
   '/clip/v2/resource/zigbee_connectivity';
 
+interface SelfSignedTlsCredentials {
+  readonly key: string;
+  readonly cert: string;
+}
+
+let cachedSelfSignedTlsCredentials: SelfSignedTlsCredentials | undefined;
+
+function derTag(tag: number, content: Buffer): Buffer {
+  const len = content.length;
+  let lenBuf: Buffer;
+  if (len < 0x80) {
+    lenBuf = Buffer.from([len]);
+  } else {
+    const lenBytes: number[] = [];
+    let rem = len;
+    while (rem > 0) {
+      lenBytes.unshift(rem & 0xff);
+      rem >>>= 8;
+    }
+    lenBuf = Buffer.from([0x80 | lenBytes.length, ...lenBytes]);
+  }
+  return Buffer.concat([Buffer.from([tag]), lenBuf, content]);
+}
+
+function derOid(oid: string): Buffer {
+  const parts = oid.split('.').map(Number);
+  const bytes: number[] = [parts[0] * 40 + parts[1]];
+  for (let i = 2; i < parts.length; i += 1) {
+    let value = parts[i];
+    if (value === 0) {
+      bytes.push(0);
+      continue;
+    }
+    const stack: number[] = [];
+    while (value > 0) {
+      stack.push(value & 0x7f);
+      value >>>= 7;
+    }
+    for (let j = stack.length - 1; j >= 0; j -= 1) {
+      bytes.push(j === 0 ? stack[j] : stack[j] | 0x80);
+    }
+  }
+  return derTag(0x06, Buffer.from(bytes));
+}
+
+function derTime(date: Date): Buffer {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const year = date.getUTCFullYear();
+  const tail = `${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`;
+  return year >= 1950 && year < 2050
+    ? derTag(0x17, Buffer.from(`${pad(year % 100)}${tail}`, 'ascii'))
+    : derTag(
+        0x18,
+        Buffer.from(`${String(year).padStart(4, '0')}${tail}`, 'ascii'),
+      );
+}
+
+function getSelfSignedLocalhostTlsCredentials(): SelfSignedTlsCredentials {
+  if (cachedSelfSignedTlsCredentials !== undefined) {
+    return cachedSelfSignedTlsCredentials;
+  }
+  const { publicKey, privateKey } = generateKeyPairSync('ec', {
+    namedCurve: 'prime256v1',
+  });
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
+  const keyPem = privateKey
+    .export({ type: 'pkcs8', format: 'pem' })
+    .toString();
+
+  const serialBytes = randomBytes(8);
+  serialBytes[0] = (serialBytes[0] & 0x7f) | 0x01;
+  const sigAlg = derTag(0x30, derOid('1.2.840.10045.4.3.2'));
+  const cnName = derTag(
+    0x30,
+    derTag(
+      0x31,
+      derTag(
+        0x30,
+        Buffer.concat([
+          derOid('2.5.4.3'),
+          derTag(0x0c, Buffer.from('127.0.0.1', 'utf-8')),
+        ]),
+      ),
+    ),
+  );
+  const now = Date.now();
+  const validity = derTag(
+    0x30,
+    Buffer.concat([
+      derTime(new Date(now - 86_400_000)),
+      derTime(new Date(now + 365 * 86_400_000)),
+    ]),
+  );
+  const sanExt = derTag(
+    0x30,
+    Buffer.concat([
+      derOid('2.5.29.17'),
+      derTag(
+        0x04,
+        derTag(
+          0x30,
+          Buffer.concat([
+            derTag(0x87, Buffer.from([127, 0, 0, 1])),
+            derTag(0x82, Buffer.from('localhost', 'ascii')),
+          ]),
+        ),
+      ),
+    ]),
+  );
+  const tbs = derTag(
+    0x30,
+    Buffer.concat([
+      derTag(0xa0, derTag(0x02, Buffer.from([2]))),
+      derTag(0x02, serialBytes),
+      sigAlg,
+      cnName,
+      validity,
+      cnName,
+      spkiDer,
+      derTag(0xa3, derTag(0x30, sanExt)),
+    ]),
+  );
+  const signature = sign('sha256', tbs, privateKey);
+  const certDer = derTag(
+    0x30,
+    Buffer.concat([
+      tbs,
+      sigAlg,
+      derTag(0x03, Buffer.concat([Buffer.from([0x00]), signature])),
+    ]),
+  );
+  const pemBody = (certDer.toString('base64').match(/.{1,64}/g) ?? []).join(
+    '\n',
+  );
+  cachedSelfSignedTlsCredentials = {
+    key: keyPem,
+    cert: `-----BEGIN CERTIFICATE-----\n${pemBody}\n-----END CERTIFICATE-----\n`,
+  };
+  return cachedSelfSignedTlsCredentials;
+}
+
 /**
- * Wire-level Philips Hue Bridge CLIP v2 HTTP stub bound to 127.0.0.1:0 using Node stdlib node:http.
+ * Wire-level Philips Hue Bridge CLIP v2 HTTP/HTTPS stub bound to 127.0.0.1:0 using Node stdlib.
  */
 export class HueBridgeHttpStub {
   public readonly expectedApplicationKey: string;
 
-  private server: Server | undefined;
+  private readonly protocol: HueStubProtocol;
+  private server: HttpServer | HttpsServer | undefined;
   private boundBaseUrl: string | undefined;
   private readonly lights = new Map<string, StubLightRecord>();
   private readonly reachabilityOverrides = new Map<string, string>();
@@ -95,6 +246,8 @@ export class HueBridgeHttpStub {
     string,
     OmitLightReachabilityMode
   >();
+  private readonly omittedBulkLights = new Set<string>();
+  private readonly corruptedBulkLights = new Set<string>();
   private readonly recordedCalls: RecordedHueBridgeCall[] = [];
   private readonly stickyGetFailures = new Map<string, HueStubFailureMode>();
   private readonly stickyPutFailures = new Map<string, HueStubFailureMode>();
@@ -103,7 +256,11 @@ export class HueBridgeHttpStub {
   private stickyZigbeeConnectivityGetFailure: HueStubFailureMode | undefined;
   private readonly queuedZigbeeConnectivityGetFailures: HueStubFailureMode[] =
     [];
+  private stickyLightsBulkGetFailure: HueStubFailureMode | undefined;
+  private readonly queuedLightsBulkGetFailures: HueStubFailureMode[] = [];
   private readonly queuedGetGates = new Map<string, QueuedGetGate[]>();
+  private readonly queuedLightsBulkGetGates: QueuedGetGate[] = [];
+  private readonly activeGetGates = new Set<QueuedGetGate>();
   private readonly activeTimers = new Set<NodeJS.Timeout>();
   private getLatencyMs = 0;
   private putLatencyMs = 0;
@@ -111,6 +268,7 @@ export class HueBridgeHttpStub {
   public constructor(options: HueBridgeHttpStubOptions = {}) {
     this.expectedApplicationKey =
       options.expectedApplicationKey ?? 'test-hue-application-key';
+    this.protocol = options.protocol ?? 'http';
   }
 
   public get baseUrl(): string {
@@ -120,18 +278,25 @@ export class HueBridgeHttpStub {
     return this.boundBaseUrl;
   }
 
-  public async start(): Promise<void> {
+  public async start(options?: {
+    readonly protocol?: HueStubProtocol;
+  }): Promise<void> {
     if (this.server !== undefined) {
       return;
     }
 
-    const server = createServer((req, res) => {
+    const protocol = options?.protocol ?? this.protocol;
+    const listener = (req: IncomingMessage, res: ServerResponse): void => {
       void this.handleRequest(req, res).catch(() => {
         if (!res.writableEnded && !res.destroyed) {
           res.destroy();
         }
       });
-    });
+    };
+    const server: HttpServer | HttpsServer =
+      protocol === 'https'
+        ? createHttpsServer(getSelfSignedLocalhostTlsCredentials(), listener)
+        : createHttpServer(listener);
 
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -149,7 +314,7 @@ export class HueBridgeHttpStub {
 
     const addressInfo: AddressInfo = address;
     this.server = server;
-    this.boundBaseUrl = `http://127.0.0.1:${addressInfo.port}`;
+    this.boundBaseUrl = `${protocol}://127.0.0.1:${addressInfo.port}`;
   }
 
   public async stop(): Promise<void> {
@@ -294,10 +459,22 @@ export class HueBridgeHttpStub {
     this.omittedReachability.set(lightId, mode);
   }
 
+  public omitLightFromBulkGet(lightId: string): void {
+    this.corruptedBulkLights.delete(lightId);
+    this.omittedBulkLights.add(lightId);
+  }
+
+  public corruptLightInBulkGet(lightId: string): void {
+    this.omittedBulkLights.delete(lightId);
+    this.corruptedBulkLights.add(lightId);
+  }
+
   public clearLights(): void {
     this.lights.clear();
     this.reachabilityOverrides.clear();
     this.omittedReachability.clear();
+    this.omittedBulkLights.clear();
+    this.corruptedBulkLights.clear();
   }
 
   public setGetFailure(
@@ -350,6 +527,16 @@ export class HueBridgeHttpStub {
     this.stickyZigbeeConnectivityGetFailure = failure;
   }
 
+  public failNextLightsBulkGet(failure: HueStubFailureMode): void {
+    this.queuedLightsBulkGetFailures.push(failure);
+  }
+
+  public setLightsBulkGetFailure(
+    failure: HueStubFailureMode | undefined,
+  ): void {
+    this.stickyLightsBulkGetFailure = failure;
+  }
+
   public clearFailures(): void {
     this.stickyGetFailures.clear();
     this.stickyPutFailures.clear();
@@ -357,6 +544,8 @@ export class HueBridgeHttpStub {
     this.queuedPutFailures.clear();
     this.stickyZigbeeConnectivityGetFailure = undefined;
     this.queuedZigbeeConnectivityGetFailures.length = 0;
+    this.stickyLightsBulkGetFailure = undefined;
+    this.queuedLightsBulkGetFailures.length = 0;
   }
 
   public setGetLatencyMs(latencyMs: number): void {
@@ -368,21 +557,17 @@ export class HueBridgeHttpStub {
   }
 
   public holdNextGet(lightId: string): HeldHueGetGate {
-    let onArrived: () => void = () => undefined;
-    const arrived = new Promise<void>((resolve) => {
-      onArrived = resolve;
-    });
-
-    let release: () => void = () => undefined;
-    const releasePromise = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-
+    const { gate, handle } = this.createHeldGate();
     const queue = this.queuedGetGates.get(lightId) ?? [];
-    queue.push({ onArrived, releasePromise, release });
+    queue.push(gate);
     this.queuedGetGates.set(lightId, queue);
+    return handle;
+  }
 
-    return { arrived, release };
+  public holdNextLightsBulkGet(): HeldHueGetGate {
+    const { gate, handle } = this.createHeldGate();
+    this.queuedLightsBulkGetGates.push(gate);
+    return handle;
   }
 
   public releaseAllGetGates(): void {
@@ -392,6 +577,14 @@ export class HueBridgeHttpStub {
       }
     }
     this.queuedGetGates.clear();
+    for (const gate of this.queuedLightsBulkGetGates) {
+      gate.release();
+    }
+    this.queuedLightsBulkGetGates.length = 0;
+    for (const gate of this.activeGetGates) {
+      gate.release();
+    }
+    this.activeGetGates.clear();
   }
 
   public getRecordedCalls(): ReadonlyArray<RecordedHueBridgeCall> {
@@ -407,6 +600,12 @@ export class HueBridgeHttpStub {
   public getZigbeeConnectivityCalls(): ReadonlyArray<RecordedHueBridgeCall> {
     return this.recordedCalls.filter(
       (call) => call.path === ZIGBEE_CONNECTIVITY_RESOURCE_PATH,
+    );
+  }
+
+  public getLightsBulkCalls(): ReadonlyArray<RecordedHueBridgeCall> {
+    return this.recordedCalls.filter(
+      (call) => call.path === LIGHTS_BULK_RESOURCE_PATH,
     );
   }
 
@@ -438,6 +637,17 @@ export class HueBridgeHttpStub {
 
     if (pathOnly === ZIGBEE_CONNECTIVITY_RESOURCE_PATH && method === 'GET') {
       await this.handleZigbeeConnectivityGet(
+        req,
+        res,
+        pathOnly,
+        applicationKey,
+        requestBody,
+      );
+      return;
+    }
+
+    if (pathOnly === LIGHTS_BULK_RESOURCE_PATH && method === 'GET') {
+      await this.handleLightsBulkGet(
         req,
         res,
         pathOnly,
@@ -527,40 +737,11 @@ export class HueBridgeHttpStub {
         return;
       }
 
-      const lightResource: Record<string, unknown> = {
-        id: light.id,
-        metadata: {
-          name: light.name,
-        },
-        on: {
-          on: light.isOn,
-        },
-        type: 'light',
-      };
-
-      if (this.omittedReachability.get(light.id) !== 'MISSING_OWNER') {
-        lightResource.owner = {
-          rid: light.ownerId,
-          rtype: 'device',
-        };
-      }
-
-      if (light.hasRawDimmingOverride) {
-        lightResource.dimming = light.rawDimmingOverride;
-      } else if (light.dimming !== undefined) {
-        const dimmingPayload: Record<string, unknown> = {
-          brightness: light.dimming.brightness,
-        };
-        if (light.dimming.minDimLevel !== undefined) {
-          dimmingPayload.min_dim_level = light.dimming.minDimLevel;
-        }
-        lightResource.dimming = dimmingPayload;
-      }
+      const lightResource = this.buildLightResource(light);
 
       const getGate = this.consumeGetGate(lightId);
       if (getGate !== undefined) {
-        getGate.onArrived();
-        await getGate.releasePromise;
+        await this.awaitGetGate(getGate);
         if (
           this.server === undefined ||
           res.destroyed ||
@@ -685,6 +866,70 @@ export class HueBridgeHttpStub {
     });
   }
 
+  private createHeldGate(): {
+    readonly gate: QueuedGetGate;
+    readonly handle: HeldHueGetGate;
+  } {
+    let onArrived: () => void = () => undefined;
+    const arrived = new Promise<void>((resolve) => {
+      onArrived = resolve;
+    });
+
+    let release: () => void = () => undefined;
+    const releasePromise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    return {
+      gate: { onArrived, releasePromise, release },
+      handle: { arrived, release },
+    };
+  }
+
+  private async awaitGetGate(gate: QueuedGetGate): Promise<void> {
+    this.activeGetGates.add(gate);
+    try {
+      gate.onArrived();
+      await gate.releasePromise;
+    } finally {
+      this.activeGetGates.delete(gate);
+    }
+  }
+
+  private buildLightResource(light: StubLightRecord): Record<string, unknown> {
+    const lightResource: Record<string, unknown> = {
+      id: light.id,
+      metadata: {
+        name: light.name,
+      },
+      on: {
+        on: light.isOn,
+      },
+      type: 'light',
+    };
+
+    if (this.omittedReachability.get(light.id) !== 'MISSING_OWNER') {
+      lightResource.owner = {
+        rid: light.ownerId,
+        rtype: 'device',
+      };
+    }
+
+    if (light.hasRawDimmingOverride) {
+      lightResource.dimming = light.rawDimmingOverride;
+    } else if (light.dimming !== undefined) {
+      const dimmingPayload: Record<string, unknown> = {
+        brightness: light.dimming.brightness,
+      };
+      if (light.dimming.minDimLevel !== undefined) {
+        dimmingPayload.min_dim_level = light.dimming.minDimLevel;
+      }
+      lightResource.dimming = dimmingPayload;
+    }
+
+    return lightResource;
+  }
+
   private consumeGetGate(lightId: string): QueuedGetGate | undefined {
     const queue = this.queuedGetGates.get(lightId);
     if (queue === undefined || queue.length === 0) {
@@ -695,6 +940,117 @@ export class HueBridgeHttpStub {
       this.queuedGetGates.delete(lightId);
     }
     return nextGate;
+  }
+
+  private consumeLightsBulkGetGate(): QueuedGetGate | undefined {
+    return this.queuedLightsBulkGetGates.shift();
+  }
+
+  private consumeLightsBulkFailure(): HueStubFailureMode | undefined {
+    if (this.queuedLightsBulkGetFailures.length > 0) {
+      return this.queuedLightsBulkGetFailures.shift();
+    }
+    return this.stickyLightsBulkGetFailure;
+  }
+
+  private async handleLightsBulkGet(
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathOnly: string,
+    applicationKey: string | undefined,
+    requestBody: unknown,
+  ): Promise<void> {
+    if (applicationKey !== this.expectedApplicationKey) {
+      this.recordCall({
+        method: 'GET',
+        path: pathOnly,
+        lightId: undefined,
+        applicationKey,
+        requestBody,
+        statusCode: 403,
+        connectionError: false,
+        timestamp: new Date(),
+      });
+      this.sendJson(res, 403, {
+        errors: [{ description: 'Invalid or missing hue-application-key' }],
+        data: [],
+      });
+      return;
+    }
+
+    if (this.getLatencyMs > 0) {
+      const completed = await this.delay(this.getLatencyMs);
+      if (
+        !completed ||
+        res.destroyed ||
+        res.writableEnded ||
+        (req.socket?.destroyed ?? false)
+      ) {
+        return;
+      }
+    }
+
+    const failure = this.consumeLightsBulkFailure();
+    if (failure !== undefined) {
+      this.applyFailure(
+        req,
+        res,
+        {
+          method: 'GET',
+          path: pathOnly,
+          lightId: undefined,
+          applicationKey,
+          requestBody,
+        },
+        failure,
+      );
+      return;
+    }
+
+    const data: Array<Record<string, unknown>> = [];
+    for (const light of this.lights.values()) {
+      if (this.omittedBulkLights.has(light.id)) {
+        continue;
+      }
+      if (this.corruptedBulkLights.has(light.id)) {
+        data.push({
+          id: light.id,
+          metadata: { name: light.name },
+          on: { on: 'malformed' },
+          type: 'light',
+        });
+        continue;
+      }
+      data.push(this.buildLightResource(light));
+    }
+
+    const getGate = this.consumeLightsBulkGetGate();
+    if (getGate !== undefined) {
+      await this.awaitGetGate(getGate);
+      if (
+        this.server === undefined ||
+        res.destroyed ||
+        res.writableEnded ||
+        (req.socket?.destroyed ?? false)
+      ) {
+        return;
+      }
+    }
+
+    this.recordCall({
+      method: 'GET',
+      path: pathOnly,
+      lightId: undefined,
+      applicationKey,
+      requestBody,
+      statusCode: 200,
+      connectionError: false,
+      timestamp: new Date(),
+    });
+    this.sendJson(res, 200, {
+      errors: [],
+      data,
+    });
   }
 
   private consumeFailure(

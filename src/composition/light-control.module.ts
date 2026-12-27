@@ -52,6 +52,7 @@ import {
   normalizeHueBridgeBaseUrl,
   resolveBooleanEnvFlag,
   resolveEnvString,
+  resolvePositiveIntEnv,
 } from './env.helpers';
 import {
   createLightControlGraph,
@@ -137,6 +138,16 @@ export class LightControlModule {
                 ),
                 applicationKey:
                   configService.get<string>('HUE_APPLICATION_KEY') ?? '',
+                timeoutMs: resolvePositiveIntEnv(
+                  configService,
+                  'HUE_BRIDGE_TIMEOUT_MS',
+                  5000,
+                ),
+                allowInsecureTls: resolveBooleanEnvFlag(
+                  configService,
+                  'HUE_BRIDGE_ALLOW_INSECURE_TLS',
+                  true,
+                ),
               },
               eventBus,
               clock,

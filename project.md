@@ -34,7 +34,7 @@ All project-specific coordinates, versions, paths, backing services, and depende
   - Philips Hue Bridge CLIP v2 HTTPS API (`/clip/v2/resource/light/{id}`)
   - Local hardware MIDI input devices (`/dev/snd` in Docker)
 - **Application port**: `localhost:3000` (Docker Compose host mapping `localhost:3010:3000`)
-- **Runtime environment variables**: `PORT`, `HUE_BRIDGE_HOST`, `HUE_APPLICATION_KEY`, `NODE_TLS_REJECT_UNAUTHORIZED` (for Hue Bridge self-signed TLS cert)
+- **Runtime environment variables**: `PORT`, `HUE_BRIDGE_HOST`, `HUE_APPLICATION_KEY`, `HUE_BRIDGE_ALLOW_INSECURE_TLS`, `HUE_BRIDGE_TIMEOUT_MS`
 
 ## Project-Specific Approved Dependencies
 

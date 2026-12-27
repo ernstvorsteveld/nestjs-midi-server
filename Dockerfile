@@ -1,10 +1,10 @@
+# Stage 1: Build environment
 FROM node:23-slim AS builder
 
 WORKDIR /usr/src/app
 
-# Install build dependencies for the 'midi' package
-# This is necessary because 'midi' contains native C++ code
-RUN apt-get update && apt-get install -y \
+# Install native build dependencies for the 'midi' package
+RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     make \
     g++ \
@@ -14,27 +14,33 @@ RUN apt-get update && apt-get install -y \
 COPY package*.json ./
 COPY tsconfig*.json ./
 COPY nest-cli.json ./
+
+RUN npm ci
+
+COPY src ./src
+COPY scripts ./scripts
 COPY .device_info ./.device_info
-COPY .env ./.env
 
-RUN npm install
-COPY . .
-RUN npm run build
+RUN npm run openapi:generate && npm run build && npm prune --omit=dev
 
-# Stage 2: Production environment
+# Stage 2: Production runtime environment
 FROM node:23-slim
 
 WORKDIR /usr/src/app
-RUN apt-get update && apt-get install -y \
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
     libasound2 \
-    build-essential \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /usr/src/app/dist ./dist
-COPY --from=builder /usr/src/app/node_modules ./node_modules
-COPY --from=builder /usr/src/app/package*.json ./
-COPY --from=builder /usr/src/app/.device_info ./.device_info
-COPY --from=builder /usr/src/app/.env ./.env
+    && rm -rf /var/lib/apt/lists/* \
+    && usermod -aG audio node \
+    && chown node:node /usr/src/app
+
+COPY --from=builder --chown=node:node /usr/src/app/dist ./dist
+COPY --from=builder --chown=node:node /usr/src/app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /usr/src/app/package*.json ./
+COPY --from=builder --chown=node:node /usr/src/app/.device_info ./.device_info
+
+USER node
 
 EXPOSE 3000
 
-CMD ["npm", "run", "start:prod"]
+ENTRYPOINT ["node", "dist/main.js"]

@@ -2,6 +2,7 @@ export interface HueBridgeHttpConfig {
   readonly baseUrl: string;
   readonly applicationKey: string;
   readonly timeoutMs?: number;
+  readonly allowInsecureTls?: boolean;
 }
 
 export interface HueClipV2ErrorEntry {
@@ -30,6 +31,11 @@ export interface HueClipV2LightResource {
 }
 
 export interface HueClipV2GetLightResponse {
+  readonly errors?: ReadonlyArray<HueClipV2ErrorEntry>;
+  readonly data?: ReadonlyArray<HueClipV2LightResource>;
+}
+
+export interface HueClipV2GetLightsResponse {
   readonly errors?: ReadonlyArray<HueClipV2ErrorEntry>;
   readonly data?: ReadonlyArray<HueClipV2LightResource>;
 }

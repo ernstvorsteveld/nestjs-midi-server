@@ -1,3 +1,4 @@
+import { Agent as HttpsAgent } from 'node:https';
 import axios, { type AxiosInstance } from 'axios';
 import { HueLightStateReading } from '../../../domain/model/light-control/hue-light-state-reading.vo';
 import { HueLightStatus } from '../../../domain/model/light-control/hue-light-status.vo';
@@ -36,6 +37,9 @@ export class HueBridgeHttpAdapter implements HueBridgePort {
       headers: {
         'hue-application-key': config.applicationKey,
       },
+      httpsAgent: new HttpsAgent({
+        rejectUnauthorized: !(config.allowInsecureTls ?? true),
+      }),
     });
   }
 
@@ -122,15 +126,40 @@ export class HueBridgeHttpAdapter implements HueBridgePort {
     }
 
     const connectivityByOwnerId = await this.fetchZigbeeConnectivityByOwnerId();
-    const outcomes: HueLightSyncQueryOutcome[] = [];
+    const bulkLightsResult = await this.fetchBulkLightResourcesById();
+    if (!bulkLightsResult.ok) {
+      return lightIds.map((lightId) => ({
+        outcome: 'FAILED',
+        lightId,
+        errorMessage: bulkLightsResult.errorMessage,
+      }));
+    }
 
+    const outcomes: HueLightSyncQueryOutcome[] = [];
     for (const lightId of lightIds) {
+      const resource = bulkLightsResult.resourcesById.get(lightId.value);
+      if (resource === undefined) {
+        const errorMessage = `Hue Light '${lightId.value}' was omitted from Hue Bridge bulk GET '/clip/v2/resource/light' response`;
+        this.logger.error(`[HueBridgeHttpAdapter] ${errorMessage}`);
+        outcomes.push({
+          outcome: 'FAILED',
+          lightId,
+          errorMessage,
+        });
+        continue;
+      }
+
       try {
-        const firstResource = await this.fetchFirstLightResource(lightId);
-        const isOn = this.extractLightOnState(firstResource, lightId);
-        const reportedState = LightState.fromBoolean(isOn);
+        const rawOn = resource.on;
+        if (!this.isRecord(rawOn) || typeof rawOn.on !== 'boolean') {
+          throw new Error(
+            `Malformed Hue Bridge CLIP v2 bulk response for light '${lightId.value}': expected boolean 'on.on'`,
+          );
+        }
+
+        const reportedState = LightState.fromBoolean(rawOn.on);
         const reachability = this.resolveLightReachability(
-          firstResource,
+          resource,
           lightId,
           connectivityByOwnerId,
         );
@@ -140,15 +169,73 @@ export class HueBridgeHttpAdapter implements HueBridgePort {
           reading: HueLightStateReading.create(reportedState, reachability),
         });
       } catch (error: unknown) {
+        const errorMessage =
+          error instanceof Error ? error.message : String(error);
+        this.logger.error(
+          `[HueBridgeHttpAdapter] Invalid Hue Bridge bulk light entry for light '${lightId.value}': ${errorMessage}`,
+        );
         outcomes.push({
           outcome: 'FAILED',
           lightId,
-          errorMessage: error instanceof Error ? error.message : String(error),
+          errorMessage,
         });
       }
     }
 
     return outcomes;
+  }
+
+  private async fetchBulkLightResourcesById(): Promise<
+    | {
+        readonly ok: true;
+        readonly resourcesById: ReadonlyMap<string, Record<string, unknown>>;
+      }
+    | { readonly ok: false; readonly errorMessage: string }
+  > {
+    const path = '/clip/v2/resource/light';
+    try {
+      const response = await this.httpClient.get<unknown>(path);
+      if (response.status !== 200) {
+        throw new Error(
+          `Unexpected Hue Bridge GET status ${response.status} for '${path}'`,
+        );
+      }
+
+      const payload = response.data;
+      if (!this.isRecord(payload)) {
+        throw new Error(
+          `Malformed Hue Bridge CLIP v2 response for '${path}': expected JSON object`,
+        );
+      }
+
+      const data = payload.data;
+      if (!Array.isArray(data)) {
+        throw new Error(
+          `Malformed Hue Bridge CLIP v2 response for '${path}': expected 'data' array`,
+        );
+      }
+
+      const resourcesById = new Map<string, Record<string, unknown>>();
+      for (const entry of data) {
+        if (!this.isRecord(entry) || typeof entry.id !== 'string') {
+          continue;
+        }
+        const trimmedId = entry.id.trim();
+        if (trimmedId.length === 0) {
+          continue;
+        }
+        resourcesById.set(trimmedId, entry);
+      }
+
+      return { ok: true, resourcesById };
+    } catch (error: unknown) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `[HueBridgeHttpAdapter] Failed to query Hue Bridge bulk lights '${path}': ${errorMessage}`,
+      );
+      return { ok: false, errorMessage };
+    }
   }
 
   private async fetchZigbeeConnectivityByOwnerId(): Promise<

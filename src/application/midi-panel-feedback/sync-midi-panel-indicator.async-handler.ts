@@ -52,11 +52,12 @@ export class SyncMidiPanelIndicatorAsyncHandler {
 
     try {
       const configuration = await this.panelLedConfigurationRepository.get();
-      const signal = await this.deliverIndicatorSignal(
+      const signal = await this.prepareIndicatorSignal(
         configuration,
         event.buttonId,
         event.newState,
       );
+      await this.midiOutputPort.sendNoteOnIndicator(signal);
       this.recordProcessedCommandId(commandIdKey);
 
       this.logger.info(
@@ -88,23 +89,32 @@ export class SyncMidiPanelIndicatorAsyncHandler {
       }
 
       const configuration = await this.panelLedConfigurationRepository.get();
+      const signals: NoteOnIndicatorSignal[] = [];
 
       for (const observation of event.observations) {
         try {
-          const signal = await this.deliverIndicatorSignal(
+          const signal = await this.prepareIndicatorSignal(
             configuration,
             observation.buttonId,
             observation.lightState,
           );
-          this.logger.info(
-            `[SyncMidiPanelIndicatorAsyncHandler] Synchronized MIDI panel indicator (phase=${event.phase}): buttonId=${signal.buttonId.value}, lightState=${observation.lightState.value}, velocity=${signal.velocity.value}`,
-          );
+          signals.push(signal);
         } catch (error: unknown) {
           const detail = error instanceof Error ? error.message : String(error);
           this.logger.error(
-            `[SyncMidiPanelIndicatorAsyncHandler] Failed to synchronize MIDI panel indicator (phase=${event.phase}) for buttonId=${observation.buttonId.value}: ${detail}`,
+            `[SyncMidiPanelIndicatorAsyncHandler] Failed to prepare MIDI panel indicator (phase=${event.phase}) for buttonId=${observation.buttonId.value}: ${detail}`,
           );
         }
+      }
+
+      if (
+        signals.length > 0 &&
+        this.midiOutputPort.hasConnectedTargetDevices()
+      ) {
+        await this.midiOutputPort.sendNoteOnIndicators(signals);
+        this.logger.info(
+          `[SyncMidiPanelIndicatorAsyncHandler] Synchronized ${signals.length} MIDI panel indicator(s) (phase=${event.phase})`,
+        );
       }
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -114,7 +124,7 @@ export class SyncMidiPanelIndicatorAsyncHandler {
     }
   }
 
-  private async deliverIndicatorSignal(
+  private async prepareIndicatorSignal(
     configuration: PanelLedConfiguration,
     buttonId: ButtonId,
     lightState: LightState,
@@ -134,7 +144,6 @@ export class SyncMidiPanelIndicatorAsyncHandler {
       await this.midiSelfEchoRegistry.recordOutboundSignal(signal, expiresAt);
     }
 
-    await this.midiOutputPort.sendNoteOnIndicator(signal);
     return signal;
   }
 

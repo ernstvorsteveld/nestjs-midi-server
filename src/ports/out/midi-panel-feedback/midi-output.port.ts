@@ -11,4 +11,7 @@ export interface MidiOutputPort {
   ): Promise<void>;
   hasConnectedTargetDevices(): boolean;
   sendNoteOnIndicator(signal: NoteOnIndicatorSignal): Promise<void>;
+  sendNoteOnIndicators(
+    signals: ReadonlyArray<NoteOnIndicatorSignal>,
+  ): Promise<void>;
 }

@@ -47,6 +47,8 @@ const MANAGED_ENV_KEYS = [
   'INTENSITY_STEP',
   'HUE_BRIDGE_HOST',
   'HUE_APPLICATION_KEY',
+  'HUE_BRIDGE_ALLOW_INSECURE_TLS',
+  'HUE_BRIDGE_TIMEOUT_MS',
 ] as const;
 
 type ManagedEnvKey = (typeof MANAGED_ENV_KEYS)[number];
@@ -56,6 +58,9 @@ interface BootApplicationOptions {
   readonly intensityDecreaseButtonId?: string;
   readonly intensityStep?: string;
   readonly midiPanelLightStateSyncIntervalSeconds?: string;
+  readonly hueBridgeHost?: string;
+  readonly hueBridgeAllowInsecureTls?: string;
+  readonly hueBridgeTimeoutMs?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -198,8 +203,22 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
     process.env.COMMAND_STORE_FILE_PATH = env.commandStoreFilePath;
     process.env.INTENSITY_COMMAND_STORE_FILE_PATH =
       env.intensityCommandStoreFilePath;
-    process.env.HUE_BRIDGE_HOST = env.hueBridgeStub.baseUrl;
+    process.env.HUE_BRIDGE_HOST =
+      options.hueBridgeHost ?? env.hueBridgeStub.baseUrl;
     process.env.HUE_APPLICATION_KEY = env.hueBridgeStub.expectedApplicationKey;
+
+    if (options.hueBridgeAllowInsecureTls !== undefined) {
+      process.env.HUE_BRIDGE_ALLOW_INSECURE_TLS =
+        options.hueBridgeAllowInsecureTls;
+    } else {
+      delete process.env.HUE_BRIDGE_ALLOW_INSECURE_TLS;
+    }
+
+    if (options.hueBridgeTimeoutMs !== undefined) {
+      process.env.HUE_BRIDGE_TIMEOUT_MS = options.hueBridgeTimeoutMs;
+    } else {
+      delete process.env.HUE_BRIDGE_TIMEOUT_MS;
+    }
 
     if (options.intensityIncreaseButtonId !== undefined) {
       process.env.INTENSITY_INCREASE_BUTTON_ID =
@@ -982,7 +1001,7 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
       expect(env.hueBridgeStub.getLightOnState('hue-light-2')).toBe(true);
 
       const startupCalls = env.hueBridgeStub.getRecordedCalls();
-      expect(startupCalls).toHaveLength(5);
+      expect(startupCalls).toHaveLength(4);
       expect(startupCalls[0]).toMatchObject({
         method: 'GET',
         path: '/clip/v2/resource/zigbee_connectivity',
@@ -990,29 +1009,21 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
         applicationKey: hueApplicationKey,
         statusCode: 200,
       });
-      const initialSyncCalls = startupCalls.slice(1, 3);
-      expect(initialSyncCalls.every((call) => call.method === 'GET')).toBe(
-        true,
-      );
-      expect(
-        initialSyncCalls.every(
-          (call) =>
-            call.applicationKey === hueApplicationKey &&
-            call.statusCode === 200,
-        ),
-      ).toBe(true);
-      expect(initialSyncCalls.map((call) => call.lightId).sort()).toEqual([
-        'hue-light-1',
-        'hue-light-2',
-      ]);
-      expect(startupCalls[3]).toMatchObject({
+      expect(startupCalls[1]).toMatchObject({
+        method: 'GET',
+        path: '/clip/v2/resource/light',
+        lightId: undefined,
+        applicationKey: hueApplicationKey,
+        statusCode: 200,
+      });
+      expect(startupCalls[2]).toMatchObject({
         method: 'GET',
         lightId: 'hue-light-1',
         path: '/clip/v2/resource/light/hue-light-1',
         applicationKey: hueApplicationKey,
         statusCode: 200,
       });
-      expect(startupCalls[4]).toMatchObject({
+      expect(startupCalls[3]).toMatchObject({
         method: 'PUT',
         lightId: 'hue-light-1',
         path: '/clip/v2/resource/light/hue-light-1',
@@ -1050,6 +1061,89 @@ describe('LightControlRestController (HTTP REST & Startup Lifecycle)', () => {
       expect(processedIntensity.status).toBe(CommandStatus.PROCESSED);
       expect(env.hueBridgeStub.getLightBrightness('hue-light-1')).toBe(60);
       expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(true);
+    });
+
+    it.each(['abc', '0'])(
+      'falls back safely when HUE_BRIDGE_TIMEOUT_MS is invalid (%s) without failing startup and still processes POST /midi/flip (EARS 3.1, 4.2, 4.3)',
+      async (rawTimeout) => {
+        await configureStandardCatalogAndMappings({ light1InitialOn: true });
+        const nestApp = await bootApplication({
+          hueBridgeTimeoutMs: rawTimeout,
+        });
+        await toggleLightAndWaitProcessed(nestApp, 64);
+        expect(requirePaths().hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+          false,
+        );
+      },
+    );
+
+    it('wires valid HUE_BRIDGE_TIMEOUT_MS and HUE_BRIDGE_ALLOW_INSECURE_TLS in real AppModule (EARS 4.2, 4.7)', async () => {
+      await configureStandardCatalogAndMappings({ light1InitialOn: true });
+      const env = requirePaths();
+      env.hueBridgeStub.setGetLatencyMs(400);
+      const timedApp = await bootApplication({ hueBridgeTimeoutMs: '120' });
+
+      const timedRes = await request(timedApp.getHttpServer())
+        .post('/midi/flip')
+        .send({ buttonId: 64 })
+        .expect(202);
+      const timedAccepted = assertCommandAcceptedResponsePayload(timedRes.body);
+      const timedFailed = await waitForCondition(
+        async () => {
+          const persisted = await findPersistedCommand(timedAccepted.commandId);
+          return persisted?.status === CommandStatus.FAILED
+            ? persisted
+            : undefined;
+        },
+        { description: `timed-out toggle ${timedAccepted.commandId} to reach FAILED` },
+      );
+      expect(timedFailed.status).toBe(CommandStatus.FAILED);
+      await timedApp.close();
+      app = undefined;
+
+      const httpsStub = new HueBridgeHttpStub({
+        expectedApplicationKey: hueApplicationKey,
+        protocol: 'https',
+      });
+      await httpsStub.start();
+      try {
+        httpsStub.setLight('hue-light-1', true, 'Desk Lamp');
+        const insecureApp = await bootApplication({
+          hueBridgeHost: httpsStub.baseUrl,
+          hueBridgeAllowInsecureTls: 'true',
+        });
+        await toggleLightAndWaitProcessed(insecureApp, 64);
+        expect(httpsStub.getLightOnState('hue-light-1')).toBe(false);
+        await insecureApp.close();
+        app = undefined;
+
+        const strictApp = await bootApplication({
+          hueBridgeHost: httpsStub.baseUrl,
+          hueBridgeAllowInsecureTls: 'false',
+        });
+        const strictRes = await request(strictApp.getHttpServer())
+          .post('/midi/flip')
+          .send({ buttonId: 64 })
+          .expect(202);
+        const strictAccepted = assertCommandAcceptedResponsePayload(
+          strictRes.body,
+        );
+        const strictFailed = await waitForCondition(
+          async () => {
+            const persisted = await findPersistedCommand(
+              strictAccepted.commandId,
+            );
+            return persisted?.status === CommandStatus.FAILED
+              ? persisted
+              : undefined;
+          },
+          { description: `TLS-rejected toggle ${strictAccepted.commandId} to reach FAILED` },
+        );
+        expect(strictFailed.status).toBe(CommandStatus.FAILED);
+        expect(httpsStub.getLightOnState('hue-light-1')).toBe(false);
+      } finally {
+        await httpsStub.stop();
+      }
     });
   });
 

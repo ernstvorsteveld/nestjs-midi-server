@@ -1450,18 +1450,18 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
       const env = requireTestEnv();
       await waitForMessageCount(device, 2);
 
-      const gate = env.hueBridgeStub.holdNextGet('hue-light-1');
+      const gate = env.hueBridgeStub.holdNextLightsBulkGet();
       let callsBeforeHold = 0;
       try {
         await gate.arrived;
-        callsBeforeHold = env.hueBridgeStub.getCallsForLight('hue-light-1').length;
+        callsBeforeHold = env.hueBridgeStub.getLightsBulkCalls().length;
         const heldAt = Date.now();
         await waitForCondition(() => Date.now() - heldAt >= 1250, {
           timeoutMs: 3000,
           intervalMs: 25,
-          description: '1.25s to elapse while hue-light-1 GET is held',
+          description: '1.25s to elapse while bulk /light GET is held',
         });
-        expect(env.hueBridgeStub.getCallsForLight('hue-light-1').length).toBe(
+        expect(env.hueBridgeStub.getLightsBulkCalls().length).toBe(
           callsBeforeHold,
         );
       } finally {
@@ -1471,8 +1471,7 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
 
       await waitForCondition(
         () =>
-          env.hueBridgeStub.getCallsForLight('hue-light-1').length >=
-          callsBeforeHold + 2,
+          env.hueBridgeStub.getLightsBulkCalls().length >= callsBeforeHold + 2,
         {
           timeoutMs: 4000,
           intervalMs: 25,
@@ -1552,8 +1551,9 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
       const env = requireTestEnv();
 
       expect(
-        env.hueBridgeStub.getCallsForLight('hue-light-1').length,
+        env.hueBridgeStub.getLightsBulkCalls().length,
       ).toBeGreaterThanOrEqual(1);
+      expect(env.hueBridgeStub.getCallsForLight('hue-light-1')).toEqual([]);
 
       env.hueBridgeStub.setDimmableLight('hue-light-1', true, 50, {
         name: 'Desk Lamp',
@@ -1581,7 +1581,7 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
       expect(env.hueBridgeStub.getLightBrightness('hue-light-1')).toBe(60);
     }, 10_000);
 
-    it('isolates per-light Hue Bridge HTTP 500 failure during startup sync while illuminating healthy lights and keeping POST /midi/flip working (EARS 4.7)', async () => {
+    it('isolates per-light bulk Hue Bridge failure during startup sync while illuminating healthy lights and keeping POST /midi/flip working (EARS 4.7)', async () => {
       const prefix = createUniqueMidiPortPrefix();
       const device = await createVirtualDevice(prefix, 'main');
       await configureStandardCatalogAndMappings({
@@ -1589,16 +1589,16 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
         light2InitialOn: true,
       });
       const env = requireTestEnv();
-      env.hueBridgeStub.failNextGet('hue-light-1', {
-        kind: 'HTTP_STATUS',
-        statusCode: 500,
-      });
+      env.hueBridgeStub.omitLightFromBulkGet('hue-light-1');
 
       const nestApp = await bootApplication({
         midiPanelOutputDeviceFilter: prefix,
         midiPanelLightStateSyncIntervalSeconds: '10',
       });
 
+      expect(
+        env.hueBridgeStub.getLightsBulkCalls().length,
+      ).toBeGreaterThanOrEqual(1);
       expect(await waitForMessageCount(device, 1)).toEqual([
         [NOTE_ON_CHANNEL_1_STATUS, 127, 127],
       ]);
@@ -1757,7 +1757,7 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
       expect(env.hueBridgeStub.getLightBrightness('hue-light-1')).toBe(60);
     }, 10_000);
 
-    it('falls back to reported on.on on bulk /zigbee_connectivity HTTP 500 during startup sync without failing startup or impairing per-light HTTP 500 isolation (EARS 4.7, 4.10)', async () => {
+    it('falls back to reported on.on on bulk /zigbee_connectivity HTTP 500 during startup sync without failing startup or impairing per-light bulk light failure isolation (EARS 4.7, 4.10)', async () => {
       const prefix = createUniqueMidiPortPrefix();
       const device = await createVirtualDevice(prefix, 'main');
       const env = requireTestEnv();
@@ -1779,10 +1779,7 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
         kind: 'HTTP_STATUS',
         statusCode: 500,
       });
-      env.hueBridgeStub.failNextGet('hue-light-3', {
-        kind: 'HTTP_STATUS',
-        statusCode: 500,
-      });
+      env.hueBridgeStub.corruptLightInBulkGet('hue-light-3');
 
       const nestApp = await bootApplication({
         midiPanelOutputDeviceFilter: prefix,
@@ -1793,6 +1790,9 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
 
       expect(
         env.hueBridgeStub.getZigbeeConnectivityCalls().length,
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        env.hueBridgeStub.getLightsBulkCalls().length,
       ).toBeGreaterThanOrEqual(1);
       expect(await waitForMessageCount(device, 2)).toEqual([
         [NOTE_ON_CHANNEL_1_STATUS, 64, 105],
@@ -1833,5 +1833,90 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
         [NOTE_ON_CHANNEL_1_STATUS, 127, 105],
       ]);
     });
+  });
+
+  describe('Multi-button batch startup & periodic sync with disconnect pruning and clean teardown (EARS 3.1, 3.4, 4.1, 4.2, 4.8)', () => {
+    it('delivers 3-button startup and 1 s periodic batch sync across 2 virtual MIDI devices, prunes deviceA mid-run while deviceB receives all 3 buttons across periodic cycles, and closes cleanly via app.close() (EARS 3.1, 3.4, 4.1, 4.2, 4.8)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const deviceA = await createVirtualDevice(prefix, 'batch-a');
+      const deviceB = await createVirtualDevice(prefix, 'batch-b');
+      const env = requireTestEnv();
+
+      await writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp', isOn: true },
+        { id: 'hue-light-2', name: 'Floor Lamp', isOn: false },
+        { id: 'hue-light-3', name: 'Studio Ceiling', isOn: true },
+      ]);
+      await writeButtonMappingsFixture([
+        { commandId: 127, name: 'Studio Ceiling' },
+        { commandId: 64, name: 'Desk Lamp' },
+        { commandId: 65, name: 'Floor Lamp' },
+      ]);
+      env.hueBridgeStub.setLight('hue-light-1', true, 'Desk Lamp');
+      env.hueBridgeStub.setLight('hue-light-2', false, 'Floor Lamp');
+      env.hueBridgeStub.setLight('hue-light-3', true, 'Studio Ceiling');
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLedOnVelocity: '101',
+        midiPanelLedOffVelocity: '13',
+        midiPanelLightStateSyncIntervalSeconds: '1',
+      });
+
+      const expectedBatch: ReadonlyArray<RawMidiMessage> = [
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 101],
+        [NOTE_ON_CHANNEL_1_STATUS, 65, 13],
+        [NOTE_ON_CHANNEL_1_STATUS, 127, 101],
+      ];
+
+      const [initialA, initialB] = await Promise.all([
+        waitForMessageCount(deviceA, 3),
+        waitForMessageCount(deviceB, 3),
+      ]);
+      expect(initialA.slice(0, 3)).toEqual(expectedBatch);
+      expect(initialB.slice(0, 3)).toEqual(expectedBatch);
+
+      deviceA.close();
+      await waitForPortUnregistered(deviceA.portName);
+      const countAAfterClose = deviceA.receivedMessages.length;
+      deviceB.clearMessages();
+
+      const countCompleteBatches = (
+        messages: ReadonlyArray<RawMidiMessage>,
+      ): number => {
+        let matches = 0;
+        for (let i = 0; i <= messages.length - 3; i += 1) {
+          const isBatch = expectedBatch.every(
+            (expected, offset) =>
+              messages[i + offset][0] === expected[0] &&
+              messages[i + offset][1] === expected[1] &&
+              messages[i + offset][2] === expected[2],
+          );
+          if (isBatch) {
+            matches += 1;
+            i += 2;
+          }
+        }
+        return matches;
+      };
+
+      const survivingBatches = await waitForCondition(
+        () => {
+          const count = countCompleteBatches(deviceB.receivedMessages);
+          return count >= 2 ? count : undefined;
+        },
+        {
+          timeoutMs: 5000,
+          intervalMs: 10,
+          description:
+            'surviving virtual MIDI deviceB to receive 2 complete 3-button periodic batches',
+        },
+      );
+      expect(survivingBatches).toBeGreaterThanOrEqual(2);
+      expect(deviceA.receivedMessages.length).toBe(countAAfterClose);
+
+      app = undefined;
+      await expect(nestApp.close()).resolves.toBeUndefined();
+    }, 15_000);
   });
 });
