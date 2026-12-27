@@ -4,10 +4,11 @@ import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 import type { App } from 'supertest/types';
-import type {
-  CommandAcceptedResponsePayload,
-  ErrorResponsePayload,
-} from '../../../../generated/openapi/midi-server-api';
+import type { components } from '../../../../generated/openapi/midi-server-api';
+
+type CommandAcceptedResponsePayload =
+  components['schemas']['CommandAcceptedResponsePayload'];
+type ErrorResponsePayload = components['schemas']['ErrorResponsePayload'];
 import { AppModule } from '../../../../src/app.module';
 import { LightControlModule } from '../../../../src/composition/light-control.module';
 import { MIDI_ECHO_SUPPRESSION_PORT } from '../../../../src/composition/tokens';

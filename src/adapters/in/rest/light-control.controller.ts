@@ -8,9 +8,18 @@ import {
   Post,
 } from '@nestjs/common';
 import type {
-  CommandAcceptedResponsePayload,
-  LightControlApiContract,
+  components,
+  operations,
 } from '../../../../generated/openapi/midi-server-api';
+
+type CommandAcceptedResponsePayload =
+  components['schemas']['CommandAcceptedResponsePayload'];
+
+type LightControlApiContract = {
+  [K in keyof operations]: (
+    payload: unknown,
+  ) => Promise<operations[K]['responses'][202]['content']['application/json']>;
+};
 import { InvalidIntensityDirectionError } from '../../../domain/model/light-control/errors';
 import { IntensityDirection } from '../../../domain/model/light-control/intensity-direction.vo';
 import { ButtonId } from '../../../domain/model/shared/button-id.vo';

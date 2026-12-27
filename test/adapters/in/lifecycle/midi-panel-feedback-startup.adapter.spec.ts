@@ -5,10 +5,11 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 import type { App } from 'supertest/types';
-import type {
-  CommandAcceptedResponsePayload,
-  ErrorResponsePayload,
-} from '../../../../generated/openapi/midi-server-api';
+import type { components } from '../../../../generated/openapi/midi-server-api';
+
+type CommandAcceptedResponsePayload =
+  components['schemas']['CommandAcceptedResponsePayload'];
+type ErrorResponsePayload = components['schemas']['ErrorResponsePayload'];
 import { MidiHardwareInputAdapter } from '../../../../src/adapters/in/midi/midi-hardware-input.adapter';
 import { AppModule } from '../../../../src/app.module';
 import { NoteOnMessage } from '../../../../src/domain/model/light-control/midi-input.vo';

@@ -18,7 +18,6 @@ COPY nest-cli.json ./
 RUN npm ci
 
 COPY src ./src
-COPY scripts ./scripts
 COPY .device_info ./.device_info
 
 RUN npm run openapi:generate && npm run build && npm prune --omit=dev

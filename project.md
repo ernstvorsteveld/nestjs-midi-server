@@ -41,4 +41,4 @@ All project-specific coordinates, versions, paths, backing services, and depende
 *(Supplements the approved TypeScript & NestJS defaults; do not add or change without explicit approval.)*
 
 - **Production (`adapters` only)**: `axios` `^1.12.2`, `midi` `^2.0.0`
-- **Test only**: `jest` `^29.7.0`, `ts-jest` `^29.2.5`, `supertest` `^7.0.0`, `@nestjs/testing` `^11.0.1`, `typescript` `^5.7.3`
+- **Test / Build only**: `jest` `^29.7.0`, `ts-jest` `^29.2.5`, `supertest` `^7.0.0`, `@nestjs/testing` `^11.0.1`, `typescript` `^5.7.3`, `openapi-typescript` `^7.13.0`

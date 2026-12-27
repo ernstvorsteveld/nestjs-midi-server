@@ -6,7 +6,9 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
-import type { ErrorResponsePayload } from '../../../../generated/openapi/midi-server-api';
+import type { components } from '../../../../generated/openapi/midi-server-api';
+
+type ErrorResponsePayload = components['schemas']['ErrorResponsePayload'];
 import {
   ButtonMappingNotFoundError,
   InvalidIntensityDirectionError,
