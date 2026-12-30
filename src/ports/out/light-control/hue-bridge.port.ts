@@ -1,5 +1,6 @@
 import { HueLightStateReading } from '../../../domain/model/light-control/hue-light-state-reading.vo';
 import { HueLightStatus } from '../../../domain/model/light-control/hue-light-status.vo';
+import { LightIntensityRampPlan } from '../../../domain/model/light-control/light-intensity-ramp-plan.vo';
 import { LightIntensity } from '../../../domain/model/light-control/light-intensity.vo';
 import { LightId } from '../../../domain/model/shared/light-id.vo';
 import { LightState } from '../../../domain/model/shared/light-state.vo';
@@ -30,4 +31,9 @@ export interface HueBridgePort {
   queryLightStatesWithReachability(
     lightIds: ReadonlyArray<LightId>,
   ): Promise<ReadonlyArray<HueLightSyncQueryOutcome>>;
+  startLightIntensityRamp(
+    lightId: LightId,
+    plan: LightIntensityRampPlan,
+  ): Promise<void>;
+  stopLightIntensityRamp(lightId: LightId): Promise<void>;
 }

@@ -2,6 +2,7 @@ import { Agent as HttpsAgent } from 'node:https';
 import axios, { type AxiosInstance } from 'axios';
 import { HueLightStateReading } from '../../../domain/model/light-control/hue-light-state-reading.vo';
 import { HueLightStatus } from '../../../domain/model/light-control/hue-light-status.vo';
+import { LightIntensityRampPlan } from '../../../domain/model/light-control/light-intensity-ramp-plan.vo';
 import { LightIntensity } from '../../../domain/model/light-control/light-intensity.vo';
 import { LightReachability } from '../../../domain/model/light-control/light-reachability.vo';
 import { MinimumDimLevel } from '../../../domain/model/light-control/minimum-dim-level.vo';
@@ -14,11 +15,15 @@ import type {
 import type { LoggerPort } from '../../../ports/out/shared/logger.port';
 import type {
   HueBridgeHttpConfig,
+  HueClipV2StartDimmingDeltaRequest,
+  HueClipV2StopDimmingDeltaRequest,
   HueClipV2UpdateLightIntensityRequest,
   HueClipV2UpdateLightRequest,
 } from './hue-clip-v2.types';
 
 const DEFAULT_TIMEOUT_MS = 5000;
+const FULL_RAMP_DURATION_MS = 3000;
+const MIN_RAMP_DURATION_MS = 100;
 
 /**
  * Driven HTTP adapter communicating with the Philips Hue Bridge CLIP v2 API via axios.
@@ -107,6 +112,69 @@ export class HueBridgeHttpAdapter implements HueBridgePort {
     const payload: HueClipV2UpdateLightIntensityRequest = {
       dimming: {
         brightness: targetIntensity.value,
+      },
+    };
+    const response = await this.httpClient.put<unknown>(path, payload);
+
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(
+        `Unexpected Hue Bridge PUT status ${response.status} for light '${lightId.value}'`,
+      );
+    }
+  }
+
+  public async startLightIntensityRamp(
+    lightId: LightId,
+    plan: LightIntensityRampPlan,
+  ): Promise<void> {
+    if (plan.brightnessDelta <= 0) {
+      return;
+    }
+
+    let action: 'up' | 'down';
+    switch (plan.direction.value) {
+      case 'INCREASE':
+        action = 'up';
+        break;
+      case 'DECREASE':
+        action = 'down';
+        break;
+      default: {
+        const exhaustiveCheck: never = plan.direction.value;
+        throw new Error(
+          `Unsupported intensity direction: ${String(exhaustiveCheck)}`,
+        );
+      }
+    }
+
+    const duration = Math.max(
+      MIN_RAMP_DURATION_MS,
+      Math.round((plan.brightnessDelta / 100) * FULL_RAMP_DURATION_MS),
+    );
+    const path = `/clip/v2/resource/light/${encodeURIComponent(lightId.value)}`;
+    const payload: HueClipV2StartDimmingDeltaRequest = {
+      dimming_delta: {
+        action,
+        brightness_delta: plan.brightnessDelta,
+      },
+      dynamics: {
+        duration,
+      },
+    };
+    const response = await this.httpClient.put<unknown>(path, payload);
+
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(
+        `Unexpected Hue Bridge PUT status ${response.status} for light '${lightId.value}'`,
+      );
+    }
+  }
+
+  public async stopLightIntensityRamp(lightId: LightId): Promise<void> {
+    const path = `/clip/v2/resource/light/${encodeURIComponent(lightId.value)}`;
+    const payload: HueClipV2StopDimmingDeltaRequest = {
+      dimming_delta: {
+        action: 'stop',
       },
     };
     const response = await this.httpClient.put<unknown>(path, payload);

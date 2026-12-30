@@ -77,3 +77,15 @@ export class InvalidLightReachabilityError extends DomainError {
     super('INVALID_LIGHT_REACHABILITY', message);
   }
 }
+
+export class InvalidHoldThresholdError extends DomainError {
+  public constructor(message: string) {
+    super('INVALID_HOLD_THRESHOLD', message);
+  }
+}
+
+export class InvalidLightIntensityRampPlanError extends DomainError {
+  public constructor(message: string) {
+    super('INVALID_LIGHT_INTENSITY_RAMP_PLAN', message);
+  }
+}

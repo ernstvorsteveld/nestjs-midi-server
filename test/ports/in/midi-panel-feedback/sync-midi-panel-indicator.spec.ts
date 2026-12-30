@@ -133,6 +133,38 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
     await testSupport.loadPanelLedConfigurationUseCase.execute();
   };
 
+  const shortPressDimmableButton = async (
+    testSupport: MidiPanelFeedbackTestHarness,
+    buttonValue: number,
+    velocityValue: number,
+  ): Promise<{
+    readonly outcome: 'ACCEPTED';
+    readonly commandKind: CommandKind;
+    readonly commandId: CommandId;
+    readonly timestamp: Date;
+  }> => {
+    const pressResult = await testSupport.receiveMidiInputUseCase.execute(
+      NoteOnMessage.create(
+        ButtonId.create(buttonValue),
+        MidiVelocity.create(velocityValue),
+      ),
+    );
+    expect(pressResult.outcome).toBe('HOLD_PRESS_STARTED');
+    const releaseResult = await testSupport.receiveMidiInputUseCase.execute(
+      NoteOffMessage.create(
+        ButtonId.create(buttonValue),
+        MidiVelocity.create(0),
+      ),
+    );
+    expect(releaseResult.outcome).toBe('ACCEPTED');
+    if (releaseResult.outcome !== 'ACCEPTED') {
+      throw new Error(
+        `Expected short-press Note Off release on button ${buttonValue} to be ACCEPTED`,
+      );
+    }
+    return releaseResult;
+  };
+
   const waitForPersistedStatus = async (
     testSupport: MidiPanelFeedbackTestHarness,
     commandId: string,
@@ -318,13 +350,7 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         await configureMappedLights(testSupport, { light1InitialOn: false });
         testSupport.initializeMidiOutputPorts();
 
-        const result = await testSupport.receiveMidiInputUseCase.execute(
-          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(100)),
-        );
-        expect(result.outcome).toBe('ACCEPTED');
-        if (result.outcome !== 'ACCEPTED') {
-          throw new Error('Expected triggering Note On Message to be ACCEPTED');
-        }
+        const result = await shortPressDimmableButton(testSupport, 64, 100);
         expect(result.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
 
         await waitForPersistedStatus(
@@ -435,13 +461,7 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         await configureMappedLights(testSupport, { light1InitialOn: true });
         testSupport.initializeMidiOutputPorts();
 
-        const result = await testSupport.receiveMidiInputUseCase.execute(
-          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(80)),
-        );
-        expect(result.outcome).toBe('ACCEPTED');
-        if (result.outcome !== 'ACCEPTED') {
-          throw new Error('Expected triggering Note On Message to be ACCEPTED');
-        }
+        const result = await shortPressDimmableButton(testSupport, 64, 80);
         expect(result.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
 
         await waitForPersistedStatus(
@@ -530,13 +550,7 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         statusCode: 500,
       });
 
-      const failedResult = await testSupport.receiveMidiInputUseCase.execute(
-        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(100)),
-      );
-      expect(failedResult.outcome).toBe('ACCEPTED');
-      if (failedResult.outcome !== 'ACCEPTED') {
-        throw new Error('Expected triggering Note On Message to be ACCEPTED');
-      }
+      const failedResult = await shortPressDimmableButton(testSupport, 64, 100);
 
       await waitForPersistedStatus(
         testSupport,
@@ -764,13 +778,11 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         [NOTE_ON_CHANNEL_1_STATUS, 64, 105],
       ]);
 
-      const turnOffResult = await testSupport.receiveMidiInputUseCase.execute(
-        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(100)),
+      const turnOffResult = await shortPressDimmableButton(
+        testSupport,
+        64,
+        100,
       );
-      expect(turnOffResult.outcome).toBe('ACCEPTED');
-      if (turnOffResult.outcome !== 'ACCEPTED') {
-        throw new Error('Expected triggering Note On Message to be ACCEPTED');
-      }
       await waitForPersistedStatus(
         testSupport,
         turnOffResult.commandId.value,
@@ -823,13 +835,7 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         true,
       );
 
-      const turnOffResult = await testSupport.receiveMidiInputUseCase.execute(
-        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
-      );
-      expect(turnOffResult.outcome).toBe('ACCEPTED');
-      if (turnOffResult.outcome !== 'ACCEPTED') {
-        throw new Error('Expected triggering Note On Message to be ACCEPTED');
-      }
+      const turnOffResult = await shortPressDimmableButton(testSupport, 64, 90);
       const turnOffProcessed = await waitForPersistedStatus(
         testSupport,
         turnOffResult.commandId.value,
@@ -888,13 +894,7 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
       expect(firstProcessed.failureReason).toBeUndefined();
 
       // Subsequent toggle must continue delivering to remaining connected device B.
-      const secondResult = await testSupport.receiveMidiInputUseCase.execute(
-        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
-      );
-      expect(secondResult.outcome).toBe('ACCEPTED');
-      if (secondResult.outcome !== 'ACCEPTED') {
-        throw new Error('Expected triggering Note On Message to be ACCEPTED');
-      }
+      const secondResult = await shortPressDimmableButton(testSupport, 64, 90);
       const secondProcessed = await waitForPersistedStatus(
         testSupport,
         secondResult.commandId.value,
@@ -1494,16 +1494,11 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         buttonId: ButtonId.create(64),
       });
 
-      const differentVelocityResult =
-        await testSupport.receiveMidiInputUseCase.execute(
-          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
-        );
-      expect(differentVelocityResult.outcome).toBe('ACCEPTED');
-      if (differentVelocityResult.outcome !== 'ACCEPTED') {
-        throw new Error(
-          'Expected Note On Message with different velocity 90 to be ACCEPTED',
-        );
-      }
+      const differentVelocityResult = await shortPressDimmableButton(
+        testSupport,
+        64,
+        90,
+      );
       expect(differentVelocityResult.commandKind).toBe(
         CommandKind.TOGGLE_LIGHT,
       );
@@ -1554,20 +1549,30 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         buttonId: ButtonId.create(64),
       });
 
-      const acceptedAfterWindow = await waitForCondition(
+      await waitForCondition(
         async () => {
           const result = await testSupport.receiveMidiInputUseCase.execute(
             NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(127)),
           );
-          return result.outcome === 'ACCEPTED' ? result : undefined;
+          return result.outcome === 'HOLD_PRESS_STARTED' ? result : undefined;
         },
         {
           timeoutMs: 2000,
           intervalMs: 10,
           description:
-            'matching Note On Message (64, 127) to be ACCEPTED after Self-Echo Suppression Window elapses',
+            'matching Note On Message (64, 127) to return HOLD_PRESS_STARTED after Self-Echo Suppression Window elapses',
         },
       );
+      const acceptedAfterWindow =
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+        );
+      expect(acceptedAfterWindow.outcome).toBe('ACCEPTED');
+      if (acceptedAfterWindow.outcome !== 'ACCEPTED') {
+        throw new Error(
+          'Expected Note Off release after suppression window to be ACCEPTED',
+        );
+      }
       expect(acceptedAfterWindow.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
 
       await waitForPersistedStatus(
@@ -1607,15 +1612,11 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
       );
       await waitForMessageCount(virtualDevice, 1);
 
-      const immediateResult = await testSupport.receiveMidiInputUseCase.execute(
-        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(127)),
+      const immediateResult = await shortPressDimmableButton(
+        testSupport,
+        64,
+        127,
       );
-      expect(immediateResult.outcome).toBe('ACCEPTED');
-      if (immediateResult.outcome !== 'ACCEPTED') {
-        throw new Error(
-          'Expected matching Note On Message to be ACCEPTED when suppression window is 0 ms',
-        );
-      }
       expect(immediateResult.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
 
       await waitForPersistedStatus(
@@ -1676,15 +1677,11 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         true,
       );
 
-      const immediateResult = await testSupport.receiveMidiInputUseCase.execute(
-        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(127)),
+      const immediateResult = await shortPressDimmableButton(
+        testSupport,
+        64,
+        127,
       );
-      expect(immediateResult.outcome).toBe('ACCEPTED');
-      if (immediateResult.outcome !== 'ACCEPTED') {
-        throw new Error(
-          'Expected matching Note On Message to be ACCEPTED when zero Target MIDI Output Devices are connected',
-        );
-      }
       expect(immediateResult.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
 
       await waitForPersistedStatus(
@@ -1830,14 +1827,11 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         );
       expect(zeroVelocityResult).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
 
-      const differentVelocityResult =
-        await testSupport.receiveMidiInputUseCase.execute(
-          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(127)),
-        );
-      expect(differentVelocityResult.outcome).toBe('ACCEPTED');
-      if (differentVelocityResult.outcome !== 'ACCEPTED') {
-        throw new Error('Expected non-matching velocity input to be ACCEPTED');
-      }
+      const differentVelocityResult = await shortPressDimmableButton(
+        testSupport,
+        64,
+        127,
+      );
       expect(differentVelocityResult.commandKind).toBe(
         CommandKind.TOGGLE_LIGHT,
       );
@@ -1888,7 +1882,7 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         buttonId: ButtonId.create(64),
       });
 
-      const acceptedAfterWindow = await waitForCondition(
+      await waitForCondition(
         async () => {
           const result =
             await shortWindowSupport.receiveMidiInputUseCase.execute(
@@ -1897,15 +1891,25 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
                 MidiVelocity.create(90),
               ),
             );
-          return result.outcome === 'ACCEPTED' ? result : undefined;
+          return result.outcome === 'HOLD_PRESS_STARTED' ? result : undefined;
         },
         {
           timeoutMs: 2000,
           intervalMs: 10,
           description:
-            'matching sync Note On (64, 90) to be ACCEPTED after suppression window expires',
+            'matching sync Note On (64, 90) to return HOLD_PRESS_STARTED after suppression window expires',
         },
       );
+      const acceptedAfterWindow =
+        await shortWindowSupport.receiveMidiInputUseCase.execute(
+          NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+        );
+      expect(acceptedAfterWindow.outcome).toBe('ACCEPTED');
+      if (acceptedAfterWindow.outcome !== 'ACCEPTED') {
+        throw new Error(
+          'Expected Note Off release after sync suppression window to be ACCEPTED',
+        );
+      }
       expect(acceptedAfterWindow.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
       await waitForPersistedStatus(
         shortWindowSupport,
@@ -1945,14 +1949,11 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         90,
       ]);
 
-      const immediateAccepted =
-        await disabledWindowSupport.receiveMidiInputUseCase.execute(
-          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
-        );
-      expect(immediateAccepted.outcome).toBe('ACCEPTED');
-      if (immediateAccepted.outcome !== 'ACCEPTED') {
-        throw new Error('Expected input to be ACCEPTED when window is 0 ms');
-      }
+      const immediateAccepted = await shortPressDimmableButton(
+        disabledWindowSupport,
+        64,
+        90,
+      );
       expect(immediateAccepted.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
       await waitForPersistedStatus(
         disabledWindowSupport,
@@ -2072,15 +2073,11 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         60,
       );
 
-      const immediateInput = await testSupport.receiveMidiInputUseCase.execute(
-        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
+      const immediateInput = await shortPressDimmableButton(
+        testSupport,
+        64,
+        90,
       );
-      expect(immediateInput.outcome).toBe('ACCEPTED');
-      if (immediateInput.outcome !== 'ACCEPTED') {
-        throw new Error(
-          'Expected matching MIDI input to be ACCEPTED with zero connected Target MIDI Output Devices',
-        );
-      }
       expect(immediateInput.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
       await waitForPersistedStatus(
         testSupport,
@@ -2508,13 +2505,11 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         60,
       );
 
-      const immediateInput = await testSupport.receiveMidiInputUseCase.execute(
-        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
+      const immediateInput = await shortPressDimmableButton(
+        testSupport,
+        64,
+        90,
       );
-      expect(immediateInput.outcome).toBe('ACCEPTED');
-      if (immediateInput.outcome !== 'ACCEPTED') {
-        throw new Error('Expected immediate MIDI input to be ACCEPTED');
-      }
       await waitForPersistedStatus(
         testSupport,
         immediateInput.commandId.value,
@@ -2644,6 +2639,346 @@ describe('MIDI Panel Feedback (Inbound Ports)', () => {
         [NOTE_ON_CHANNEL_1_STATUS, 65, 98],
         [NOTE_ON_CHANNEL_1_STATUS, 127, 98],
       ]);
+    });
+  });
+
+  describe('Direct Hold-to-Dim turn-on indicator synchronization & self-echo suppression (EARS 2.1, 3.1, 3.3, 3.4, 3.6, 3.7, 4.3)', () => {
+    const countRampStartLogs = (
+      testSupport: MidiPanelFeedbackTestHarness,
+      lightId: string,
+    ): number =>
+      testSupport.recordedInfos.filter(
+        (message) =>
+          message.includes(
+            '[HoldToDimCoordinator] Started Light Intensity Ramp:',
+          ) &&
+          (message.includes(`lightId=${lightId},`) ||
+            message.includes(`lightId=${lightId} `) ||
+            message.endsWith(`lightId=${lightId}`)),
+      ).length;
+
+    const waitForRampStarted = (
+      testSupport: MidiPanelFeedbackTestHarness,
+      lightId: string,
+      baseline: number,
+      description: string,
+    ) =>
+      waitForCondition(
+        () => {
+          const ramp = testSupport.hueBridgeStub.getActiveRamp(lightId);
+          return ramp !== undefined &&
+            countRampStartLogs(testSupport, lightId) > baseline
+            ? ramp
+            : undefined;
+        },
+        {
+          timeoutMs: 2000,
+          intervalMs: 10,
+          description,
+        },
+      );
+
+    const waitForRampStopped = async (
+      testSupport: MidiPanelFeedbackTestHarness,
+      lightId: string,
+    ): Promise<void> => {
+      await waitForCondition(
+        () => testSupport.hueBridgeStub.getActiveRamp(lightId) === undefined,
+        {
+          timeoutMs: 2000,
+          intervalMs: 10,
+          description: `Hold-to-Dim ramp to stop on ${lightId}`,
+        },
+      );
+    };
+
+    it('illuminates all connected Target MIDI Output Devices with configured ledOnVelocity on Hold-to-Dim OFF -> ON even with sync interval 0 s, and emits zero signals on already-ON Hold-to-Dim (EARS 2.1, 3.1, 4.3)', async () => {
+      const portNamePrefix = createUniqueMidiPortPrefix();
+      const deviceA = await createVirtualDevice(portNamePrefix, 'hold-a');
+      const deviceB = await createVirtualDevice(portNamePrefix, 'hold-b');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        midiOutputPortNamePrefix: portNamePrefix,
+        rawHoldThresholdMs: '30',
+        readLedOnVelocity: () => '94',
+        readLedOffVelocity: () => '15',
+        readLightStateSyncIntervalSeconds: () => '0',
+      });
+
+      await configureMappedLights(testSupport, {
+        light1InitialOn: false,
+        light2InitialOn: false,
+      });
+      const loadedConfig =
+        await testSupport.getPanelLedConfigurationUseCase.execute();
+      expect(loadedConfig.lightStateSynchronizationInterval.seconds).toBe(0);
+
+      const offBaseline = countRampStartLogs(testSupport, 'hue-light-1');
+      const pressOff = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(100)),
+      );
+      expect(pressOff.outcome).toBe('HOLD_PRESS_STARTED');
+
+      await waitForRampStarted(
+        testSupport,
+        'hue-light-1',
+        offBaseline,
+        'Hold-to-Dim ramp to start on OFF hue-light-1',
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        true,
+      );
+
+      const [messagesA, messagesB] = await Promise.all([
+        waitForMessageCount(deviceA, 1),
+        waitForMessageCount(deviceB, 1),
+      ]);
+      expect(messagesA).toEqual([[NOTE_ON_CHANNEL_1_STATUS, 64, 94]]);
+      expect(messagesB).toEqual([[NOTE_ON_CHANNEL_1_STATUS, 64, 94]]);
+
+      const releaseOff = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(releaseOff.outcome).toBe('HOLD_RAMP_STOPPED');
+      await waitForRampStopped(testSupport, 'hue-light-1');
+      expect(
+        testSupport.hueBridgeStub.getActiveRamp('hue-light-1'),
+      ).toBeUndefined();
+
+      deviceA.clearMessages();
+      deviceB.clearMessages();
+
+      const onBaseline = countRampStartLogs(testSupport, 'hue-light-1');
+      const pressOn = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(100)),
+      );
+      expect(pressOn.outcome).toBe('HOLD_PRESS_STARTED');
+
+      await waitForRampStarted(
+        testSupport,
+        'hue-light-1',
+        onBaseline,
+        'Hold-to-Dim ramp to start on already-ON hue-light-1',
+      );
+      const releaseOn = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(releaseOn.outcome).toBe('HOLD_RAMP_STOPPED');
+      await waitForRampStopped(testSupport, 'hue-light-1');
+
+      const sentinel =
+        await testSupport.submitToggleLightCommandUseCase.execute({
+          buttonId: ButtonId.create(127),
+        });
+      await waitForPersistedStatus(
+        testSupport,
+        sentinel.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+
+      const [afterOnA, afterOnB] = await Promise.all([
+        waitForExactSignal(deviceA, [NOTE_ON_CHANNEL_1_STATUS, 127, 94]),
+        waitForExactSignal(deviceB, [NOTE_ON_CHANNEL_1_STATUS, 127, 94]),
+      ]);
+      expect(afterOnA).toEqual([[NOTE_ON_CHANNEL_1_STATUS, 127, 94]]);
+      expect(afterOnB).toEqual([[NOTE_ON_CHANNEL_1_STATUS, 127, 94]]);
+    });
+
+    it('safely ignores Hold-to-Dim turn-on indicator updates with zero connected Target MIDI Output Devices without recording self-echo or impairing Hue ramp (EARS 3.3)', async () => {
+      const emptyPrefix = createUniqueMidiPortPrefix('hold-empty');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        midiOutputPortNamePrefix: emptyPrefix,
+        rawHoldThresholdMs: '30',
+        readLedOnVelocity: () => '99',
+        readSelfEchoSuppressionMs: () => '2000',
+        readLightStateSyncIntervalSeconds: () => '0',
+      });
+
+      await configureMappedLights(testSupport, { light1InitialOn: false });
+
+      const baseline = countRampStartLogs(testSupport, 'hue-light-1');
+      const press = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(100)),
+      );
+      expect(press.outcome).toBe('HOLD_PRESS_STARTED');
+
+      await waitForRampStarted(
+        testSupport,
+        'hue-light-1',
+        baseline,
+        'Hold-to-Dim ramp with zero connected MIDI outputs',
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        true,
+      );
+
+      const release = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(release.outcome).toBe('HOLD_RAMP_STOPPED');
+      await waitForRampStopped(testSupport, 'hue-light-1');
+
+      const followUp = await shortPressDimmableButton(testSupport, 64, 99);
+      await waitForPersistedStatus(
+        testSupport,
+        followUp.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        false,
+      );
+    });
+
+    it('isolates disconnected MIDI Output Device during Hold-to-Dim turn-on so remaining device receives [0x90, 64, ledOnVelocity] and Hue ramp continues cleanly (EARS 3.4)', async () => {
+      const portNamePrefix = createUniqueMidiPortPrefix();
+      const deviceA = await createVirtualDevice(portNamePrefix, 'hold-fault-a');
+      const deviceB = await createVirtualDevice(portNamePrefix, 'hold-fault-b');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        midiOutputPortNamePrefix: portNamePrefix,
+        rawHoldThresholdMs: '30',
+        readLedOnVelocity: () => '102',
+        readLightStateSyncIntervalSeconds: () => '0',
+      });
+
+      await configureMappedLights(testSupport, { light1InitialOn: false });
+      deviceA.close();
+      await waitForPortUnregistered(deviceA.portName);
+
+      const baseline = countRampStartLogs(testSupport, 'hue-light-1');
+      const press = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(100)),
+      );
+      expect(press.outcome).toBe('HOLD_PRESS_STARTED');
+
+      await waitForRampStarted(
+        testSupport,
+        'hue-light-1',
+        baseline,
+        'Hold-to-Dim ramp after deviceA disconnect',
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        true,
+      );
+      expect(await waitForMessageCount(deviceB, 1)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 102],
+      ]);
+      expect(deviceA.receivedMessages).toEqual([]);
+
+      const release = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(release.outcome).toBe('HOLD_RAMP_STOPPED');
+      await waitForRampStopped(testSupport, 'hue-light-1');
+      expect(
+        testSupport.hueBridgeStub.getActiveRamp('hue-light-1'),
+      ).toBeUndefined();
+    });
+
+    it('suppresses matching positive-velocity self-echo after Hold-to-Dim turn-on without starting press tracking or a ramp, while non-matching velocity and 0 ms window proceed normally (EARS 3.6, 3.7)', async () => {
+      const portNamePrefix = createUniqueMidiPortPrefix();
+      const virtualDevice = await createVirtualDevice(portNamePrefix, 'echo');
+      const testSupport = await createSupport({
+        midiOutputEnabled: true,
+        midiOutputPortNamePrefix: portNamePrefix,
+        rawHoldThresholdMs: '30',
+        readLedOnVelocity: () => '108',
+        readSelfEchoSuppressionMs: () => '2000',
+        readLightStateSyncIntervalSeconds: () => '0',
+      });
+
+      await configureMappedLights(testSupport, { light1InitialOn: false });
+
+      const echoBaseline = countRampStartLogs(testSupport, 'hue-light-1');
+      const press = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(80)),
+      );
+      expect(press.outcome).toBe('HOLD_PRESS_STARTED');
+
+      await waitForRampStarted(
+        testSupport,
+        'hue-light-1',
+        echoBaseline,
+        'Hold-to-Dim ramp to start before self-echo check',
+      );
+      expect(await waitForMessageCount(virtualDevice, 1)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 108],
+      ]);
+
+      const release = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(release.outcome).toBe('HOLD_RAMP_STOPPED');
+      await waitForRampStopped(testSupport, 'hue-light-1');
+      testSupport.hueBridgeStub.clearRecordedCalls();
+
+      const echo = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(108)),
+      );
+      expect(echo.outcome).toBe('IGNORED_SELF_ECHO');
+      if (echo.outcome === 'IGNORED_SELF_ECHO') {
+        expect(echo.buttonId.value).toBe(64);
+      }
+
+      const postEchoRelease = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(postEchoRelease).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
+      expect(
+        testSupport.hueBridgeStub.getActiveRamp('hue-light-1'),
+      ).toBeUndefined();
+      expect(testSupport.hueBridgeStub.getRecordedCalls()).toEqual([]);
+
+      const nonMatching = await shortPressDimmableButton(testSupport, 64, 75);
+      await waitForPersistedStatus(
+        testSupport,
+        nonMatching.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        false,
+      );
+
+      testSupport.setPanelLedConfigOverrides({
+        readLedOnVelocity: () => '112',
+        readSelfEchoSuppressionMs: () => '0',
+        readLightStateSyncIntervalSeconds: () => '0',
+      });
+      await testSupport.loadPanelLedConfigurationUseCase.execute();
+      virtualDevice.clearMessages();
+
+      const zeroWindowBaseline = countRampStartLogs(testSupport, 'hue-light-1');
+      const pressZeroWindow = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(80)),
+      );
+      expect(pressZeroWindow.outcome).toBe('HOLD_PRESS_STARTED');
+      await waitForRampStarted(
+        testSupport,
+        'hue-light-1',
+        zeroWindowBaseline,
+        'Hold-to-Dim ramp under 0 ms suppression window',
+      );
+      expect(await waitForMessageCount(virtualDevice, 1)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 112],
+      ]);
+
+      const releaseZeroWindow =
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+        );
+      expect(releaseZeroWindow.outcome).toBe('HOLD_RAMP_STOPPED');
+      await waitForRampStopped(testSupport, 'hue-light-1');
+
+      const unsuppressed = await shortPressDimmableButton(testSupport, 64, 112);
+      await waitForPersistedStatus(
+        testSupport,
+        unsuppressed.commandId.value,
+        CommandStatus.PROCESSED,
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-light-1')).toBe(
+        false,
+      );
     });
   });
 });

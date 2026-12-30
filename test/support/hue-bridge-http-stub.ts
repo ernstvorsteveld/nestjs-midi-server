@@ -59,6 +59,12 @@ export type OmitLightReachabilityMode =
   | 'MISSING_CONNECTIVITY_RECORD'
   | 'MISSING_OWNER';
 
+export interface StubActiveLightRamp {
+  readonly action: 'up' | 'down';
+  readonly brightnessDelta: number;
+  readonly durationMs?: number;
+}
+
 export interface HeldHueGetGate {
   readonly arrived: Promise<void>;
   release(): void;
@@ -258,9 +264,12 @@ export class HueBridgeHttpStub {
     [];
   private stickyLightsBulkGetFailure: HueStubFailureMode | undefined;
   private readonly queuedLightsBulkGetFailures: HueStubFailureMode[] = [];
+  private readonly activeRamps = new Map<string, StubActiveLightRamp>();
   private readonly queuedGetGates = new Map<string, QueuedGetGate[]>();
   private readonly queuedLightsBulkGetGates: QueuedGetGate[] = [];
   private readonly activeGetGates = new Set<QueuedGetGate>();
+  private readonly queuedPutGates = new Map<string, QueuedGetGate[]>();
+  private readonly activePutGates = new Set<QueuedGetGate>();
   private readonly activeTimers = new Set<NodeJS.Timeout>();
   private getLatencyMs = 0;
   private putLatencyMs = 0;
@@ -446,6 +455,11 @@ export class HueBridgeHttpStub {
     };
   }
 
+  public getActiveRamp(lightId: string): StubActiveLightRamp | undefined {
+    const ramp = this.activeRamps.get(lightId);
+    return ramp === undefined ? undefined : { ...ramp };
+  }
+
   public setLightReachability(lightId: string, status: string): void {
     this.omittedReachability.delete(lightId);
     this.reachabilityOverrides.set(lightId, status);
@@ -471,6 +485,7 @@ export class HueBridgeHttpStub {
 
   public clearLights(): void {
     this.lights.clear();
+    this.activeRamps.clear();
     this.reachabilityOverrides.clear();
     this.omittedReachability.clear();
     this.omittedBulkLights.clear();
@@ -564,6 +579,14 @@ export class HueBridgeHttpStub {
     return handle;
   }
 
+  public holdNextPut(lightId: string): HeldHueGetGate {
+    const { gate, handle } = this.createHeldGate();
+    const queue = this.queuedPutGates.get(lightId) ?? [];
+    queue.push(gate);
+    this.queuedPutGates.set(lightId, queue);
+    return handle;
+  }
+
   public holdNextLightsBulkGet(): HeldHueGetGate {
     const { gate, handle } = this.createHeldGate();
     this.queuedLightsBulkGetGates.push(gate);
@@ -585,6 +608,16 @@ export class HueBridgeHttpStub {
       gate.release();
     }
     this.activeGetGates.clear();
+    for (const queue of this.queuedPutGates.values()) {
+      for (const gate of queue) {
+        gate.release();
+      }
+    }
+    this.queuedPutGates.clear();
+    for (const gate of this.activePutGates) {
+      gate.release();
+    }
+    this.activePutGates.clear();
   }
 
   public getRecordedCalls(): ReadonlyArray<RecordedHueBridgeCall> {
@@ -804,12 +837,25 @@ export class HueBridgeHttpStub {
         errors: [
           {
             description:
-              'Expected JSON body { on: { on: boolean } } or { dimming: { brightness: number } }',
+              'Expected JSON body { on: { on: boolean } }, { dimming: { brightness: number } }, or { dimming_delta: ... }',
           },
         ],
         data: [],
       });
       return;
+    }
+
+    const putGate = this.consumePutGate(lightId);
+    if (putGate !== undefined) {
+      await this.awaitPutGate(putGate);
+      if (
+        this.server === undefined ||
+        res.destroyed ||
+        res.writableEnded ||
+        (req.socket?.destroyed ?? false)
+      ) {
+        return;
+      }
     }
 
     if (update.kind === 'ON') {
@@ -849,7 +895,26 @@ export class HueBridgeHttpStub {
       return;
     }
 
-    light.dimming.brightness = update.brightness;
+    if (update.kind === 'DIMMING') {
+      light.dimming.brightness = update.brightness;
+    } else if (update.kind === 'DIMMING_DELTA_START') {
+      this.activeRamps.set(
+        lightId,
+        update.durationMs !== undefined
+          ? {
+              action: update.action,
+              brightnessDelta: update.brightnessDelta,
+              durationMs: update.durationMs,
+            }
+          : {
+              action: update.action,
+              brightnessDelta: update.brightnessDelta,
+            },
+      );
+    } else {
+      this.activeRamps.delete(lightId);
+    }
+
     this.recordCall({
       method,
       path: pathOnly,
@@ -896,6 +961,16 @@ export class HueBridgeHttpStub {
     }
   }
 
+  private async awaitPutGate(gate: QueuedGetGate): Promise<void> {
+    this.activePutGates.add(gate);
+    try {
+      gate.onArrived();
+      await gate.releasePromise;
+    } finally {
+      this.activePutGates.delete(gate);
+    }
+  }
+
   private buildLightResource(light: StubLightRecord): Record<string, unknown> {
     const lightResource: Record<string, unknown> = {
       id: light.id,
@@ -938,6 +1013,18 @@ export class HueBridgeHttpStub {
     const nextGate = queue.shift();
     if (queue.length === 0) {
       this.queuedGetGates.delete(lightId);
+    }
+    return nextGate;
+  }
+
+  private consumePutGate(lightId: string): QueuedGetGate | undefined {
+    const queue = this.queuedPutGates.get(lightId);
+    if (queue === undefined || queue.length === 0) {
+      return undefined;
+    }
+    const nextGate = queue.shift();
+    if (queue.length === 0) {
+      this.queuedPutGates.delete(lightId);
     }
     return nextGate;
   }
@@ -1264,6 +1351,13 @@ export class HueBridgeHttpStub {
   ):
     | { readonly kind: 'ON'; readonly isOn: boolean }
     | { readonly kind: 'DIMMING'; readonly brightness: number }
+    | {
+        readonly kind: 'DIMMING_DELTA_START';
+        readonly action: 'up' | 'down';
+        readonly brightnessDelta: number;
+        readonly durationMs?: number;
+      }
+    | { readonly kind: 'DIMMING_DELTA_STOP' }
     | undefined {
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
       return undefined;
@@ -1271,8 +1365,9 @@ export class HueBridgeHttpStub {
     const record = body as Record<string, unknown>;
     const hasOn = 'on' in record;
     const hasDimming = 'dimming' in record;
+    const hasDimmingDelta = 'dimming_delta' in record;
 
-    if (hasOn && !hasDimming) {
+    if (hasOn && !hasDimming && !hasDimmingDelta) {
       const onBlock = record.on;
       if (
         typeof onBlock === 'object' &&
@@ -1288,7 +1383,7 @@ export class HueBridgeHttpStub {
       return undefined;
     }
 
-    if (hasDimming && !hasOn) {
+    if (hasDimming && !hasOn && !hasDimmingDelta) {
       const dimmingBlock = record.dimming;
       if (
         typeof dimmingBlock === 'object' &&
@@ -1305,6 +1400,65 @@ export class HueBridgeHttpStub {
         }
       }
       return undefined;
+    }
+
+    if (hasDimmingDelta && !hasOn && !hasDimming) {
+      const deltaBlock = record.dimming_delta;
+      if (
+        typeof deltaBlock !== 'object' ||
+        deltaBlock === null ||
+        Array.isArray(deltaBlock)
+      ) {
+        return undefined;
+      }
+      const action = (deltaBlock as { readonly action?: unknown }).action;
+      if (action === 'stop') {
+        return { kind: 'DIMMING_DELTA_STOP' };
+      }
+      if (action !== 'up' && action !== 'down') {
+        return undefined;
+      }
+      const brightnessDelta = (
+        deltaBlock as { readonly brightness_delta?: unknown }
+      ).brightness_delta;
+      if (
+        typeof brightnessDelta !== 'number' ||
+        !Number.isFinite(brightnessDelta) ||
+        brightnessDelta < 0
+      ) {
+        return undefined;
+      }
+      let durationMs: number | undefined;
+      if ('dynamics' in record && record.dynamics !== undefined) {
+        const dynamicsBlock = record.dynamics;
+        if (
+          typeof dynamicsBlock !== 'object' ||
+          dynamicsBlock === null ||
+          Array.isArray(dynamicsBlock)
+        ) {
+          return undefined;
+        }
+        const rawDuration = (dynamicsBlock as { readonly duration?: unknown })
+          .duration;
+        if (rawDuration !== undefined) {
+          if (typeof rawDuration !== 'number' || !Number.isFinite(rawDuration)) {
+            return undefined;
+          }
+          durationMs = rawDuration;
+        }
+      }
+      return durationMs !== undefined
+        ? {
+            kind: 'DIMMING_DELTA_START',
+            action,
+            brightnessDelta,
+            durationMs,
+          }
+        : {
+            kind: 'DIMMING_DELTA_START',
+            action,
+            brightnessDelta,
+          };
     }
 
     return undefined;

@@ -653,4 +653,101 @@ describe('LoadLightControlConfigurationUseCase (Inbound Port)', () => {
       ]);
     });
   });
+
+  describe('hold threshold configuration (EARS 10.1, 10.2)', () => {
+    it('loads default Hold Threshold of 400 ms without warnings when omitted (EARS 10.1)', async () => {
+      const testSupport = requireSupport();
+      await testSupport.writeLightCatalogFixture([
+        { id: 'hue-light-1', name: 'Desk Lamp' },
+      ]);
+      await testSupport.writeButtonMappingsFixture([]);
+      testSupport.clearRecordedWarnings();
+
+      const configuration =
+        await testSupport.loadLightControlConfigurationUseCase.execute();
+
+      expect(configuration.holdThreshold.milliseconds).toBe(400);
+      expect(testSupport.recordedWarnings).toEqual([]);
+    });
+
+    it.each([
+      { rawHoldThresholdMs: '250', expectedMs: 250 },
+      { rawHoldThresholdMs: ' 600 ', expectedMs: 600 },
+      { rawHoldThresholdMs: '1', expectedMs: 1 },
+      { rawHoldThresholdMs: '2147483647', expectedMs: 2_147_483_647 },
+    ])(
+      'loads custom positive integer Hold Threshold "$rawHoldThresholdMs" without warnings (EARS 10.1)',
+      async ({ rawHoldThresholdMs, expectedMs }) => {
+        const testSupport = requireSupport();
+        testSupport.setIntensityControlConfigOverrides({ rawHoldThresholdMs });
+        await testSupport.writeLightCatalogFixture([
+          { id: 'hue-light-1', name: 'Desk Lamp' },
+        ]);
+        await testSupport.writeButtonMappingsFixture([]);
+        testSupport.clearRecordedWarnings();
+
+        const configuration =
+          await testSupport.loadLightControlConfigurationUseCase.execute();
+
+        expect(configuration.holdThreshold.milliseconds).toBe(expectedMs);
+        expect(testSupport.recordedWarnings).toEqual([]);
+      },
+    );
+
+    it.each([
+      {
+        label: 'unreadable readHoldThresholdMs throw',
+        holdOverride: {
+          readHoldThresholdMs: (): string | undefined => {
+            throw new Error('HOLD_THRESHOLD_MS is unreadable');
+          },
+        },
+      },
+      { label: 'blank ("   ")', holdOverride: { rawHoldThresholdMs: '   ' } },
+      { label: 'decimal ("400.5")', holdOverride: { rawHoldThresholdMs: '400.5' } },
+      { label: 'non-numeric ("abc")', holdOverride: { rawHoldThresholdMs: 'abc' } },
+      { label: 'hex ("0x10")', holdOverride: { rawHoldThresholdMs: '0x10' } },
+      { label: 'zero ("0")', holdOverride: { rawHoldThresholdMs: '0' } },
+      { label: 'negative ("-50")', holdOverride: { rawHoldThresholdMs: '-50' } },
+      {
+        label: 'above 32-bit timer bound ("2147483648")',
+        holdOverride: { rawHoldThresholdMs: '2147483648' },
+      },
+    ])(
+      'falls back independently to 400 ms and logs a warning without failing startup or overriding valid intensity settings on $label (EARS 10.2)',
+      async ({ holdOverride }) => {
+        const testSupport = requireSupport();
+        testSupport.setIntensityControlConfigOverrides({
+          rawIncreaseButtonId: '68',
+          rawDecreaseButtonId: '69',
+          rawIntensityStep: '15',
+          ...holdOverride,
+        });
+        await testSupport.writeLightCatalogFixture([
+          { id: 'hue-light-1', name: 'Desk Lamp' },
+        ]);
+        await testSupport.writeButtonMappingsFixture([
+          { commandId: 64, name: 'Desk Lamp' },
+        ]);
+        testSupport.clearRecordedWarnings();
+
+        const configuration =
+          await testSupport.loadLightControlConfigurationUseCase.execute();
+
+        expect(configuration.holdThreshold.milliseconds).toBe(400);
+        expect(
+          configuration.intensityButtonMapping.increaseButtonId.value,
+        ).toBe(68);
+        expect(
+          configuration.intensityButtonMapping.decreaseButtonId.value,
+        ).toBe(69);
+        expect(configuration.intensityStep.value).toBe(15);
+        expect(
+          configuration.mappings.map((mapping) => mapping.buttonId.value),
+        ).toEqual([64]);
+        expect(testSupport.recordedWarnings.length).toBe(1);
+        expect(testSupport.recordedWarnings[0]).toMatch(/hold[_ ]threshold/i);
+      },
+    );
+  });
 });

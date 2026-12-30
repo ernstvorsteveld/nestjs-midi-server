@@ -3,10 +3,12 @@ import { LightId } from '../shared/light-id.vo';
 import { LightState } from '../shared/light-state.vo';
 import { ButtonMapping } from './button-mapping.vo';
 import { InvalidLightCatalogError, LightNotFoundError } from './errors';
+import { HoldThreshold } from './hold-threshold.vo';
 import { HueLight } from './hue-light.entity';
 import { IntensityButtonMapping } from './intensity-button-mapping.vo';
 import { IntensityDirection } from './intensity-direction.vo';
 import { IntensityStep } from './intensity-step.vo';
+import { LightIntensityRampPlan } from './light-intensity-ramp-plan.vo';
 import { LightIntensity } from './light-intensity.vo';
 import { MinimumDimLevel } from './minimum-dim-level.vo';
 
@@ -21,6 +23,7 @@ export class LightCatalog {
   private readonly _mappingsByButtonId: ReadonlyMap<number, ButtonMapping>;
   private readonly _intensityButtonMapping: IntensityButtonMapping;
   private readonly _intensityStep: IntensityStep;
+  private readonly _holdThreshold: HoldThreshold;
 
   private constructor(
     lights: ReadonlyArray<HueLight>,
@@ -29,6 +32,7 @@ export class LightCatalog {
     mappingsByButtonId: ReadonlyMap<number, ButtonMapping>,
     intensityButtonMapping: IntensityButtonMapping,
     intensityStep: IntensityStep,
+    holdThreshold: HoldThreshold,
   ) {
     this._lights = lights;
     this._lightsById = lightsById;
@@ -36,6 +40,7 @@ export class LightCatalog {
     this._mappingsByButtonId = mappingsByButtonId;
     this._intensityButtonMapping = intensityButtonMapping;
     this._intensityStep = intensityStep;
+    this._holdThreshold = holdThreshold;
   }
 
   public static create(
@@ -43,6 +48,7 @@ export class LightCatalog {
     mappings: ReadonlyArray<ButtonMapping>,
     intensityButtonMapping: IntensityButtonMapping = IntensityButtonMapping.defaultMapping(),
     intensityStep: IntensityStep = IntensityStep.DEFAULT,
+    holdThreshold: HoldThreshold = HoldThreshold.DEFAULT,
   ): LightCatalog {
     const copiedLights = [...lights];
     const copiedMappings = [...mappings];
@@ -84,6 +90,7 @@ export class LightCatalog {
       mappingsByButtonId,
       intensityButtonMapping,
       intensityStep,
+      holdThreshold,
     );
   }
 
@@ -92,12 +99,14 @@ export class LightCatalog {
     mappings: ReadonlyArray<ButtonMapping>,
     intensityButtonMapping: IntensityButtonMapping = IntensityButtonMapping.defaultMapping(),
     intensityStep: IntensityStep = IntensityStep.DEFAULT,
+    holdThreshold: HoldThreshold = HoldThreshold.DEFAULT,
   ): LightCatalog {
     return LightCatalog.create(
       lights,
       mappings,
       intensityButtonMapping,
       intensityStep,
+      holdThreshold,
     );
   }
 
@@ -119,6 +128,10 @@ export class LightCatalog {
 
   public get intensityStep(): IntensityStep {
     return this._intensityStep;
+  }
+
+  public get holdThreshold(): HoldThreshold {
+    return this._holdThreshold;
   }
 
   public findMappingByButtonId(buttonId: ButtonId): ButtonMapping | undefined {
@@ -165,6 +178,25 @@ export class LightCatalog {
       direction,
       this._intensityStep,
       effectiveMinimumDimLevel,
+    );
+  }
+
+  public planLightIntensityRamp(
+    lightId: LightId,
+    currentIntensity: LightIntensity,
+    effectiveMinimumDimLevel: MinimumDimLevel,
+    previousDirection: IntensityDirection | undefined,
+  ): LightIntensityRampPlan {
+    const light = this.findLightById(lightId);
+    if (!light) {
+      throw new LightNotFoundError(
+        `Hue Light not found in LightCatalog: ${lightId.value}`,
+      );
+    }
+    return light.planLightIntensityRamp(
+      currentIntensity,
+      effectiveMinimumDimLevel,
+      previousDirection,
     );
   }
 }

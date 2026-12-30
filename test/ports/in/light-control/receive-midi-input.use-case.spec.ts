@@ -6,6 +6,7 @@ import {
 import { ButtonId } from '../../../../src/domain/model/shared/button-id.vo';
 import { CommandKind } from '../../../../src/domain/model/shared/command-kind.vo';
 import { CommandStatus } from '../../../../src/domain/model/shared/command-status.vo';
+import { LightStateSynchronizationPhase } from '../../../../src/domain/model/shared/light-state-synchronization-phase.vo';
 import { MidiVelocity } from '../../../../src/domain/model/shared/midi-velocity.vo';
 import type {
   ButtonMappingFixtureEntry,
@@ -118,6 +119,7 @@ describe('ReceiveMidiInputUseCase (Inbound Port)', () => {
       readonly rawIncreaseButtonId?: string;
       readonly rawDecreaseButtonId?: string;
       readonly rawIntensityStep?: string;
+      readonly rawHoldThresholdMs?: string;
       readonly extraMappings?: ReadonlyArray<ButtonMappingFixtureEntry>;
     } = {},
   ): Promise<void> => {
@@ -131,12 +133,14 @@ describe('ReceiveMidiInputUseCase (Inbound Port)', () => {
     if (
       options.rawIncreaseButtonId !== undefined ||
       options.rawDecreaseButtonId !== undefined ||
-      options.rawIntensityStep !== undefined
+      options.rawIntensityStep !== undefined ||
+      options.rawHoldThresholdMs !== undefined
     ) {
       testSupport.setIntensityControlConfigOverrides({
         rawIncreaseButtonId: options.rawIncreaseButtonId,
         rawDecreaseButtonId: options.rawDecreaseButtonId,
         rawIntensityStep: options.rawIntensityStep,
+        rawHoldThresholdMs: options.rawHoldThresholdMs,
       });
     }
 
@@ -201,14 +205,24 @@ describe('ReceiveMidiInputUseCase (Inbound Port)', () => {
   const toggleButtonViaMidiAndWaitProcessed = async (
     testSupport: LightControlTestHarness,
     buttonValue: number,
+    isDimmable = true,
   ): Promise<PersistedToggleLightCommandRecord> => {
-    const result = await testSupport.receiveMidiInputUseCase.execute(
-      NoteOnMessage.create(ButtonId.create(buttonValue), MidiVelocity.create(100)),
+    const buttonId = ButtonId.create(buttonValue);
+    const pressResult = await testSupport.receiveMidiInputUseCase.execute(
+      NoteOnMessage.create(buttonId, MidiVelocity.create(100)),
     );
+    const result = isDimmable
+      ? await (async () => {
+          expect(pressResult.outcome).toBe('HOLD_PRESS_STARTED');
+          return testSupport.receiveMidiInputUseCase.execute(
+            NoteOffMessage.create(buttonId, MidiVelocity.create(0)),
+          );
+        })()
+      : pressResult;
     expect(result.outcome).toBe('ACCEPTED');
     if (result.outcome !== 'ACCEPTED') {
       throw new Error(
-        `Expected toggle Note On for button ${buttonValue} to be ACCEPTED`,
+        `Expected toggle for button ${buttonValue} to be ACCEPTED`,
       );
     }
     expect(result.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
@@ -955,7 +969,7 @@ describe('ReceiveMidiInputUseCase (Inbound Port)', () => {
       });
 
       // Turn non-dimmable Coffee Machine Plug ON so it becomes the Active Light
-      await toggleButtonViaMidiAndWaitProcessed(testSupport, 66);
+      await toggleButtonViaMidiAndWaitProcessed(testSupport, 66, false);
       testSupport.hueBridgeStub.clearRecordedCalls();
 
       const increaseIgnored = await testSupport.receiveMidiInputUseCase.execute(
@@ -1050,6 +1064,569 @@ describe('ReceiveMidiInputUseCase (Inbound Port)', () => {
       expect(
         testSupport.hueBridgeStub.getLightBrightness('hue-dimmable-1'),
       ).toBe(40);
+    });
+  });
+
+  describe('direct Hold-to-Dim light intensity control (EARS 2.1-2.3, 6.4-6.5, 10.3-10.11)', () => {
+    const rampStartBaselineByLightId = new Map<string, number>();
+
+    beforeEach(() => {
+      rampStartBaselineByLightId.clear();
+    });
+
+    const countRampStartLogs = (
+      testSupport: LightControlTestHarness,
+      lightId: string,
+    ): number =>
+      testSupport.recordedInfos.filter(
+        (message) =>
+          message.includes(
+            '[HoldToDimCoordinator] Started Light Intensity Ramp:',
+          ) &&
+          (message.includes(`lightId=${lightId},`) ||
+            message.includes(`lightId=${lightId} `) ||
+            message.endsWith(`lightId=${lightId}`)),
+      ).length;
+
+    const waitForActiveRamp = (
+      testSupport: LightControlTestHarness,
+      lightId: string,
+      expectedAction?: 'up' | 'down',
+    ) => {
+      const baseline = rampStartBaselineByLightId.get(lightId) ?? 0;
+      return waitForCondition(
+        () => {
+          const ramp = testSupport.hueBridgeStub.getActiveRamp(lightId);
+          return ramp !== undefined &&
+            (expectedAction === undefined || ramp.action === expectedAction) &&
+            countRampStartLogs(testSupport, lightId) > baseline
+            ? ramp
+            : undefined;
+        },
+        { description: `active ramp on ${lightId}` },
+      );
+    };
+
+    const expectHoldStart = async (
+      testSupport: LightControlTestHarness,
+      buttonValue: number,
+      lightId: string,
+    ): Promise<void> => {
+      rampStartBaselineByLightId.set(
+        lightId,
+        countRampStartLogs(testSupport, lightId),
+      );
+      const res = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(buttonValue), MidiVelocity.create(100)),
+      );
+      expect(res.outcome).toBe('HOLD_PRESS_STARTED');
+      if (res.outcome !== 'HOLD_PRESS_STARTED') {
+        throw new Error(`Expected HOLD_PRESS_STARTED for button ${buttonValue}`);
+      }
+      expect(res.buttonId.value).toBe(buttonValue);
+      expect(res.lightId.value).toBe(lightId);
+    };
+
+    const expectRampStop = async (
+      testSupport: LightControlTestHarness,
+      buttonValue: number,
+      lightId: string,
+      viaZeroVelocityNoteOn = false,
+    ): Promise<void> => {
+      const msg = viaZeroVelocityNoteOn
+        ? NoteOnMessage.create(ButtonId.create(buttonValue), MidiVelocity.create(0))
+        : NoteOffMessage.create(ButtonId.create(buttonValue), MidiVelocity.create(0));
+      const res = await testSupport.receiveMidiInputUseCase.execute(msg);
+      expect(res.outcome).toBe('HOLD_RAMP_STOPPED');
+      if (res.outcome !== 'HOLD_RAMP_STOPPED') {
+        throw new Error(`Expected HOLD_RAMP_STOPPED for button ${buttonValue}`);
+      }
+      expect(res.buttonId.value).toBe(buttonValue);
+      expect(res.lightId.value).toBe(lightId);
+    };
+
+    it('accepts toggle on dimmable short-press release via NoteOff and NoteOn(0), toggles non-dimmable immediately, and ignores unpressed releases (EARS 2.1, 2.2, 2.3, 10.3)', async () => {
+      const testSupport = requireSupport();
+      await configureIntensityLights(testSupport, {
+        dimmable1InitialOn: false,
+        plugInitialOn: false,
+        rawHoldThresholdMs: '5000',
+      });
+
+      expect(
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(64)),
+        ),
+      ).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
+      expect(
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+        ),
+      ).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
+      expect(await testSupport.readCommandStore()).toEqual([]);
+
+      await toggleButtonViaMidiAndWaitProcessed(testSupport, 66, false);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-plug-1')).toBe(true);
+      expect(
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOffMessage.create(ButtonId.create(66), MidiVelocity.create(0)),
+        ),
+      ).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
+
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      expect(await testSupport.readCommandStore()).toHaveLength(1);
+      expect(testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1')).toEqual([]);
+      const noteOffToggle = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(noteOffToggle.outcome).toBe('ACCEPTED');
+      if (noteOffToggle.outcome !== 'ACCEPTED') {
+        throw new Error('Expected NoteOff short-press release to be ACCEPTED');
+      }
+      expect(noteOffToggle.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
+      await waitForPersistedStatus(testSupport, noteOffToggle.commandId.value, CommandStatus.PROCESSED);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(true);
+
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      const noteOnZeroToggle = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(noteOnZeroToggle.outcome).toBe('ACCEPTED');
+      if (noteOnZeroToggle.outcome !== 'ACCEPTED') {
+        throw new Error('Expected NoteOn(0) short-press release to be ACCEPTED');
+      }
+      expect(noteOnZeroToggle.commandKind).toBe(CommandKind.TOGGLE_LIGHT);
+      await waitForPersistedStatus(testSupport, noteOnZeroToggle.commandId.value, CommandStatus.PROCESSED);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(false);
+    });
+
+    it('starts dimming_delta ramp after HoldThreshold on ON dimmable light and stops via NoteOff and NoteOn(0) without toggling (EARS 10.4, 10.7)', async () => {
+      const testSupport = requireSupport();
+      await configureIntensityLights(testSupport, {
+        dimmable1InitialOn: true,
+        dimmable1Brightness: 40,
+        dimmable1MinDimLevel: 5,
+        rawHoldThresholdMs: '30',
+      });
+
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      const rampUp = await waitForActiveRamp(testSupport, 'hue-dimmable-1', 'up');
+      expect(rampUp).toEqual({ action: 'up', brightnessDelta: 60, durationMs: 1800 });
+
+      const calls1 = testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1');
+      expect(calls1.map((c) => c.method)).toEqual(['GET', 'PUT']);
+      expect(calls1[1]?.requestBody).toEqual({
+        dimming_delta: { action: 'up', brightness_delta: 60 },
+        dynamics: { duration: 1800 },
+      });
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(true);
+      expect(await testSupport.readCommandStore()).toEqual([]);
+
+      await expectRampStop(testSupport, 64, 'hue-dimmable-1', false);
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')).toBeUndefined();
+      expect(testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1')[2]?.requestBody).toEqual({
+        dimming_delta: { action: 'stop' },
+      });
+      expect(await testSupport.readCommandStore()).toEqual([]);
+
+      testSupport.hueBridgeStub.clearRecordedCalls();
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      const rampDown = await waitForActiveRamp(testSupport, 'hue-dimmable-1', 'down');
+      expect(rampDown).toEqual({ action: 'down', brightnessDelta: 35, durationMs: 1050 });
+      await expectRampStop(testSupport, 64, 'hue-dimmable-1', true);
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')).toBeUndefined();
+      expect(testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1')[2]?.requestBody).toEqual({
+        dimming_delta: { action: 'stop' },
+      });
+      expect(await testSupport.readCommandStore()).toEqual([]);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(true);
+    });
+
+    it('turns OFF dimmable light ON preserving intensity, updates ActiveLight and lastKnownLightStates, emits HoldToDimLightTurnedOnEvent, and starts ramp (EARS 6.4, 6.5, 10.5)', async () => {
+      const testSupport = requireSupport();
+      await configureIntensityLights(testSupport, {
+        dimmable1InitialOn: false,
+        dimmable1Brightness: 42,
+        dimmable1MinDimLevel: 5,
+        dimmable2InitialOn: false,
+        plugInitialOn: false,
+        rawHoldThresholdMs: '30',
+      });
+
+      await testSupport.synchronizeMappedLightStatesUseCase.execute({
+        phase: LightStateSynchronizationPhase.INITIAL,
+      });
+      await toggleButtonViaMidiAndWaitProcessed(testSupport, 65);
+      expect((await testSupport.getActiveLightSnapshot()).lightId).toBe('hue-dimmable-2');
+
+      testSupport.hueBridgeStub.clearRecordedCalls();
+      testSupport.clearHoldToDimTurnedOnEvents();
+
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      const ramp = await waitForActiveRamp(testSupport, 'hue-dimmable-1', 'up');
+      expect(ramp).toEqual({ action: 'up', brightnessDelta: 58, durationMs: 1740 });
+
+      const calls = testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1');
+      expect(calls.map((c) => c.method)).toEqual(['GET', 'PUT', 'PUT']);
+      expect(calls[1]?.requestBody).toEqual({ on: { on: true } });
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(true);
+      expect(testSupport.hueBridgeStub.getLightBrightness('hue-dimmable-1')).toBe(42);
+      expect((await testSupport.getActiveLightSnapshot()).lightId).toBe('hue-dimmable-1');
+
+      const events = await waitForCondition(
+        () => (testSupport.holdToDimTurnedOnEvents.length > 0 ? testSupport.holdToDimTurnedOnEvents : undefined),
+        { description: 'HoldToDimLightTurnedOnEvent emission' },
+      );
+      expect(events).toHaveLength(1);
+      expect(events[0]?.eventType).toBe('HOLD_TO_DIM_LIGHT_TURNED_ON');
+      expect(events[0]?.buttonId.value).toBe(64);
+      expect(events[0]?.lightId.value).toBe('hue-dimmable-1');
+      expect(events[0]?.occurredAt).toBeInstanceOf(Date);
+      await expectRampStop(testSupport, 64, 'hue-dimmable-1');
+
+      await toggleButtonViaMidiAndWaitProcessed(testSupport, 66, false);
+      expect((await testSupport.getActiveLightSnapshot()).lightId).toBe('hue-plug-1');
+      const syncResult = await testSupport.synchronizeMappedLightStatesUseCase.execute({
+        phase: LightStateSynchronizationPhase.PERIODIC,
+      });
+      expect(syncResult.outcome).toBe('COMPLETED');
+      expect((await testSupport.getActiveLightSnapshot()).lightId).toBe('hue-plug-1');
+    });
+
+    it('alternates INCREASE/DECREASE per light, auto-reverses at 100% and custom/default minDimLevel, and clamps delta without switching OFF (EARS 10.6)', async () => {
+      const testSupport = requireSupport();
+      await configureIntensityLights(testSupport, {
+        dimmable1InitialOn: true,
+        dimmable1Brightness: 50,
+        dimmable1MinDimLevel: 10,
+        dimmable2InitialOn: true,
+        dimmable2Brightness: 100,
+        rawHoldThresholdMs: '30',
+      });
+
+      const holdAndReadRamp = async (button: number, lightId: string) => {
+        await expectHoldStart(testSupport, button, lightId);
+        const ramp = await waitForActiveRamp(testSupport, lightId);
+        await expectRampStop(testSupport, button, lightId);
+        return ramp;
+      };
+
+      expect((await holdAndReadRamp(64, 'hue-dimmable-1'))).toMatchObject({ action: 'up', brightnessDelta: 50 });
+      expect((await holdAndReadRamp(64, 'hue-dimmable-1'))).toMatchObject({ action: 'down', brightnessDelta: 40 });
+      expect((await holdAndReadRamp(64, 'hue-dimmable-1'))).toMatchObject({ action: 'up', brightnessDelta: 50 });
+
+      testSupport.hueBridgeStub.setDimmableLight('hue-dimmable-1', true, 8, {
+        name: 'Desk Lamp',
+        minDimLevel: 10,
+      });
+      expect((await holdAndReadRamp(64, 'hue-dimmable-1'))).toMatchObject({ action: 'up', brightnessDelta: 92 });
+
+      expect((await holdAndReadRamp(65, 'hue-dimmable-2'))).toMatchObject({ action: 'down', brightnessDelta: 99 });
+      testSupport.hueBridgeStub.setDimmableLight('hue-dimmable-2', true, 50, { name: 'Studio Ceiling' });
+      expect((await holdAndReadRamp(65, 'hue-dimmable-2'))).toMatchObject({ action: 'up', brightnessDelta: 50 });
+      testSupport.hueBridgeStub.setDimmableLight('hue-dimmable-2', true, 1, { name: 'Studio Ceiling' });
+      expect((await holdAndReadRamp(65, 'hue-dimmable-2'))).toMatchObject({ action: 'up', brightnessDelta: 99 });
+
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(true);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-2')).toBe(true);
+      expect(await testSupport.readCommandStore()).toEqual([]);
+    });
+
+    it('handles STARTING_RAMP release races during GET and start-ramp PUT and ignores duplicate release (EARS 10.7)', async () => {
+      const testSupport = requireSupport();
+      await configureIntensityLights(testSupport, {
+        dimmable1InitialOn: true,
+        dimmable1Brightness: 40,
+        dimmable1MinDimLevel: 5,
+        rawHoldThresholdMs: '60',
+      });
+
+      const getGate = testSupport.hueBridgeStub.holdNextGet('hue-dimmable-1');
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await getGate.arrived;
+      await expectRampStop(testSupport, 64, 'hue-dimmable-1', false);
+      expect(
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+        ),
+      ).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
+      getGate.release();
+
+      await waitForCondition(
+        async () => {
+          const res = await testSupport.receiveMidiInputUseCase.execute(
+            NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(100)),
+          );
+          return res.outcome === 'HOLD_PRESS_STARTED' ? res : undefined;
+        },
+        { description: 'button 64 to clear after cancelled GET' },
+      );
+      expect(
+        testSupport.hueBridgeStub
+          .getCallsForLight('hue-dimmable-1')
+          .filter((c) => c.method === 'PUT'),
+      ).toEqual([]);
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')).toBeUndefined();
+      const shortRel = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(shortRel.outcome).toBe('ACCEPTED');
+      if (shortRel.outcome !== 'ACCEPTED') {
+        throw new Error('Expected short-press ACCEPTED after GET race cancel');
+      }
+      await waitForPersistedStatus(testSupport, shortRel.commandId.value, CommandStatus.PROCESSED);
+
+      testSupport.hueBridgeStub.setDimmableLight('hue-dimmable-1', true, 40, {
+        name: 'Desk Lamp',
+        minDimLevel: 5,
+      });
+      testSupport.hueBridgeStub.clearRecordedCalls();
+      const putGate = testSupport.hueBridgeStub.holdNextPut('hue-dimmable-1');
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await putGate.arrived;
+      await expectRampStop(testSupport, 64, 'hue-dimmable-1', false);
+      expect(
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+        ),
+      ).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
+      putGate.release();
+
+      const putCalls = await waitForCondition(
+        () => {
+          const puts = testSupport.hueBridgeStub
+            .getCallsForLight('hue-dimmable-1')
+            .filter((c) => c.method === 'PUT');
+          return puts.length >= 2 &&
+            testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1') === undefined
+            ? puts
+            : undefined;
+        },
+        { description: 'immediate stop PUT after held start-ramp PUT completes' },
+      );
+      expect(putCalls[0]?.requestBody).toMatchObject({ dimming_delta: { action: 'up' } });
+      expect(putCalls[1]?.requestBody).toEqual({ dimming_delta: { action: 'stop' } });
+      expect(await testSupport.readCommandStore()).toHaveLength(1);
+    });
+
+    it('ignores duplicate NoteOn(vel>0) across PRESS_PENDING, STARTING_RAMP, and RAMPING without restarting or duplicating (EARS 10.8)', async () => {
+      const testSupport = requireSupport();
+      await configureIntensityLights(testSupport, {
+        dimmable1InitialOn: true,
+        dimmable1Brightness: 40,
+        rawHoldThresholdMs: '60',
+      });
+
+      const expectDuplicateIgnored = async (): Promise<void> => {
+        const dup = await testSupport.receiveMidiInputUseCase.execute(
+          NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(110)),
+        );
+        expect(dup.outcome).toBe('IGNORED_DUPLICATE_PRESS');
+        if (dup.outcome !== 'IGNORED_DUPLICATE_PRESS') {
+          throw new Error('Expected IGNORED_DUPLICATE_PRESS');
+        }
+        expect(dup.buttonId.value).toBe(64);
+      };
+
+      const getGate = testSupport.hueBridgeStub.holdNextGet('hue-dimmable-1');
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await expectDuplicateIgnored();
+      await getGate.arrived;
+      await expectDuplicateIgnored();
+      getGate.release();
+
+      await waitForActiveRamp(testSupport, 'hue-dimmable-1', 'up');
+      await expectDuplicateIgnored();
+      expect(
+        testSupport.hueBridgeStub
+          .getCallsForLight('hue-dimmable-1')
+          .filter((c) => c.method === 'PUT'),
+      ).toHaveLength(1);
+      await expectRampStop(testSupport, 64, 'hue-dimmable-1');
+      expect(await testSupport.readCommandStore()).toEqual([]);
+    });
+
+    it('tracks independent concurrent holds across lights, same-light button session ownership, and concurrent intensity/remote commands (EARS 10.9)', async () => {
+      const testSupport = requireSupport();
+      await configureIntensityLights(testSupport, {
+        dimmable1InitialOn: false,
+        dimmable1Brightness: 40,
+        dimmable1MinDimLevel: 5,
+        dimmable2InitialOn: true,
+        dimmable2Brightness: 60,
+        plugInitialOn: false,
+        rawHoldThresholdMs: '30',
+        extraMappings: [{ commandId: 70, name: 'Desk Lamp' }],
+      });
+
+      await toggleButtonViaMidiAndWaitProcessed(testSupport, 64);
+      testSupport.hueBridgeStub.clearRecordedCalls();
+
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await expectHoldStart(testSupport, 65, 'hue-dimmable-2');
+      await waitForActiveRamp(testSupport, 'hue-dimmable-1', 'up');
+      await waitForActiveRamp(testSupport, 'hue-dimmable-2', 'up');
+
+      const intensityRes = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(36), MidiVelocity.create(100)),
+      );
+      expect(intensityRes.outcome).toBe('ACCEPTED');
+      if (intensityRes.outcome !== 'ACCEPTED') {
+        throw new Error('Expected intensity button ACCEPTED during concurrent holds');
+      }
+      await waitForIntensityPersistedStatus(testSupport, intensityRes.commandId.value, CommandStatus.PROCESSED);
+      expect(testSupport.hueBridgeStub.getLightBrightness('hue-dimmable-1')).toBe(50);
+
+      const remoteToggle = await testSupport.submitToggleLightCommandUseCase.execute({
+        buttonId: ButtonId.create(66),
+      });
+      await waitForPersistedStatus(testSupport, remoteToggle.commandId.value, CommandStatus.PROCESSED);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-plug-1')).toBe(true);
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')?.action).toBe('up');
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-2')?.action).toBe('up');
+
+      await expectRampStop(testSupport, 64, 'hue-dimmable-1');
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')).toBeUndefined();
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-2')?.action).toBe('up');
+      await expectRampStop(testSupport, 65, 'hue-dimmable-2');
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-2')).toBeUndefined();
+
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await waitForActiveRamp(testSupport, 'hue-dimmable-1', 'down');
+      await expectHoldStart(testSupport, 70, 'hue-dimmable-1');
+      await waitForActiveRamp(testSupport, 'hue-dimmable-1', 'up');
+      testSupport.hueBridgeStub.clearRecordedCalls();
+
+      await expectRampStop(testSupport, 64, 'hue-dimmable-1');
+      expect(testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1')).toEqual([]);
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')?.action).toBe('up');
+
+      await expectRampStop(testSupport, 70, 'hue-dimmable-1');
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')).toBeUndefined();
+      expect(testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1')[0]?.requestBody).toEqual({
+        dimming_delta: { action: 'stop' },
+      });
+    });
+
+    it('logs warning, starts no ramp, and clears press state without toggling on release when Hue reports non-dimmable at HoldThreshold (EARS 10.10)', async () => {
+      const testSupport = requireSupport();
+      await configureIntensityLights(testSupport, {
+        dimmable1InitialOn: true,
+        plugInitialOn: false,
+        rawHoldThresholdMs: '30',
+      });
+      testSupport.hueBridgeStub.setLight('hue-dimmable-1', true, 'Desk Lamp');
+      testSupport.clearRecordedWarnings();
+
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await waitForCondition(
+        () => testSupport.recordedWarnings.find((w) => w.includes('hue-dimmable-1')),
+        { description: 'non-dimmable hold warning' },
+      );
+
+      expect(
+        testSupport.hueBridgeStub
+          .getCallsForLight('hue-dimmable-1')
+          .filter((c) => c.method === 'PUT'),
+      ).toEqual([]);
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')).toBeUndefined();
+      expect(
+        await testSupport.receiveMidiInputUseCase.execute(
+          NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+        ),
+      ).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
+      expect(await testSupport.readCommandStore()).toEqual([]);
+
+      await toggleButtonViaMidiAndWaitProcessed(testSupport, 66, false);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-plug-1')).toBe(true);
+    });
+
+    it('isolates Hue GET, turn-ON PUT, start-ramp PUT, and stop-ramp PUT failures cleanly without stuck press state (EARS 10.11)', async () => {
+      const testSupport = requireSupport();
+      await configureIntensityLights(testSupport, {
+        dimmable1InitialOn: true,
+        dimmable1Brightness: 40,
+        dimmable1MinDimLevel: 5,
+        rawHoldThresholdMs: '60',
+      });
+
+      const recoverShortPress = async (expectedOn: boolean): Promise<void> => {
+        await waitForCondition(
+          async () => {
+            const res = await testSupport.receiveMidiInputUseCase.execute(
+              NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(100)),
+            );
+            return res.outcome === 'HOLD_PRESS_STARTED' ? res : undefined;
+          },
+          { description: 'button 64 press state reset after failure' },
+        );
+        const rel = await testSupport.receiveMidiInputUseCase.execute(
+          NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+        );
+        expect(rel.outcome).toBe('ACCEPTED');
+        if (rel.outcome !== 'ACCEPTED') {
+          throw new Error('Expected recovery short-press toggle ACCEPTED');
+        }
+        await waitForPersistedStatus(testSupport, rel.commandId.value, CommandStatus.PROCESSED);
+        expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(expectedOn);
+      };
+
+      testSupport.hueBridgeStub.failNextGet('hue-dimmable-1', { kind: 'HTTP_STATUS', statusCode: 500 });
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await waitForCondition(
+        () => testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1').find((c) => c.statusCode === 500),
+        { description: 'Hue GET 500 failure' },
+      );
+      await recoverShortPress(false);
+
+      testSupport.hueBridgeStub.clearRecordedCalls();
+      testSupport.clearHoldToDimTurnedOnEvents();
+      testSupport.hueBridgeStub.failNextPut('hue-dimmable-1', { kind: 'HTTP_STATUS', statusCode: 500 });
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await waitForCondition(
+        () => testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1').find((c) => c.method === 'PUT' && c.statusCode === 500),
+        { description: 'Hue turn-ON PUT 500 failure' },
+      );
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')).toBeUndefined();
+      expect(testSupport.holdToDimTurnedOnEvents).toEqual([]);
+      await recoverShortPress(true);
+
+      testSupport.hueBridgeStub.clearRecordedCalls();
+      testSupport.hueBridgeStub.failNextPut('hue-dimmable-1', { kind: 'HTTP_STATUS', statusCode: 500 });
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await waitForCondition(
+        () => testSupport.hueBridgeStub.getCallsForLight('hue-dimmable-1').find((c) => c.method === 'PUT' && c.statusCode === 500),
+        { description: 'Hue start-ramp PUT 500 failure' },
+      );
+      expect(testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1')).toBeUndefined();
+      await recoverShortPress(false);
+      await toggleButtonViaMidiAndWaitProcessed(testSupport, 64);
+
+      await expectHoldStart(testSupport, 64, 'hue-dimmable-1');
+      await waitForActiveRamp(testSupport, 'hue-dimmable-1');
+      testSupport.hueBridgeStub.failNextPut('hue-dimmable-1', { kind: 'HTTP_STATUS', statusCode: 500 });
+      const stopFail = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(stopFail.outcome).toBe('HOLD_RAMP_STOP_FAILED');
+      if (stopFail.outcome !== 'HOLD_RAMP_STOP_FAILED') {
+        throw new Error('Expected HOLD_RAMP_STOP_FAILED');
+      }
+      expect(stopFail.buttonId.value).toBe(64);
+      expect(stopFail.lightId.value).toBe('hue-dimmable-1');
+
+      const intensityRes = await testSupport.receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(36), MidiVelocity.create(100)),
+      );
+      expect(intensityRes.outcome).toBe('ACCEPTED');
+      if (intensityRes.outcome !== 'ACCEPTED') {
+        throw new Error('Expected intensity button ACCEPTED after stop failure');
+      }
+      await waitForIntensityPersistedStatus(testSupport, intensityRes.commandId.value, CommandStatus.PROCESSED);
+      expect(testSupport.hueBridgeStub.getLightBrightness('hue-dimmable-1')).toBe(50);
+
+      await toggleButtonViaMidiAndWaitProcessed(testSupport, 64);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(false);
     });
   });
 });

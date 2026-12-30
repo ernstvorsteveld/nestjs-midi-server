@@ -27,7 +27,7 @@ export class LoadLightControlConfigurationService
     const lights = await this.lightCatalogConfigPort.loadLights();
     const mappingDefinitions =
       await this.buttonMappingConfigPort.loadMappingDefinitions();
-    const { intensityButtonMapping, intensityStep } =
+    const { intensityButtonMapping, intensityStep, holdThreshold } =
       await this.intensityControlConfigPort.loadIntensityControlConfiguration();
     const resolvedMappings = this.buttonMappingResolver.resolve(
       lights,
@@ -39,6 +39,7 @@ export class LoadLightControlConfigurationService
       resolvedMappings,
       intensityButtonMapping,
       intensityStep,
+      holdThreshold,
     );
     await this.lightCatalogRepository.save(catalog);
 
@@ -47,6 +48,7 @@ export class LoadLightControlConfigurationService
       mappings: catalog.mappings,
       intensityButtonMapping: catalog.intensityButtonMapping,
       intensityStep: catalog.intensityStep,
+      holdThreshold: catalog.holdThreshold,
     };
   }
 }
