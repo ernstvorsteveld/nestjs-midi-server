@@ -1,3 +1,4 @@
+import { HoldThreshold } from '../../../domain/model/light-control/hold-threshold.vo';
 import { IntensityButtonMapping } from '../../../domain/model/light-control/intensity-button-mapping.vo';
 import { IntensityStep } from '../../../domain/model/light-control/intensity-step.vo';
 import { ButtonId } from '../../../domain/model/shared/button-id.vo';
@@ -13,6 +14,8 @@ export interface EnvIntensityControlRawConfig {
   readonly rawIncreaseButtonId?: string;
   readonly rawDecreaseButtonId?: string;
   readonly rawIntensityStep?: string;
+  readonly rawHoldThresholdMs?: string;
+  readonly readHoldThresholdMs?: () => string | undefined;
 }
 
 export type EnvIntensityControlConfigSource =
@@ -20,8 +23,8 @@ export type EnvIntensityControlConfigSource =
   | (() => EnvIntensityControlRawConfig);
 
 /**
- * Driven adapter parsing Intensity Button Mapping and Intensity Step from injected raw configuration strings
- * with safe fallbacks to defaults (36/37 and 10%) without failing startup.
+ * Driven adapter parsing Intensity Button Mapping, Intensity Step, and Hold Threshold from injected raw
+ * configuration strings with safe independent fallbacks to defaults (36/37, 10%, and 400 ms) without failing startup.
  */
 export class EnvIntensityControlConfigAdapter
   implements IntensityControlConfigurationPort
@@ -42,22 +45,25 @@ export class EnvIntensityControlConfigAdapter
       rawConfig = this.readRawConfig();
     } catch (error: unknown) {
       this.logWarning(
-        'Failed to read intensity control configuration; falling back to defaults (36/37, 10%)',
+        'Failed to read intensity control configuration; falling back to defaults (36/37, 10%, 400 ms)',
         error,
       );
       return Promise.resolve({
         intensityButtonMapping: IntensityButtonMapping.defaultMapping(),
         intensityStep: IntensityStep.DEFAULT,
+        holdThreshold: HoldThreshold.DEFAULT,
       });
     }
 
     const intensityButtonMapping =
       this.resolveIntensityButtonMapping(rawConfig);
     const intensityStep = this.resolveIntensityStep(rawConfig.rawIntensityStep);
+    const holdThreshold = this.resolveHoldThreshold(rawConfig);
 
     return Promise.resolve({
       intensityButtonMapping,
       intensityStep,
+      holdThreshold,
     });
   }
 
@@ -124,6 +130,35 @@ export class EnvIntensityControlConfigAdapter
         error,
       );
       return IntensityStep.DEFAULT;
+    }
+  }
+
+  private resolveHoldThreshold(
+    rawConfig: EnvIntensityControlRawConfig,
+  ): HoldThreshold {
+    try {
+      const rawValue = rawConfig.readHoldThresholdMs
+        ? rawConfig.readHoldThresholdMs()
+        : rawConfig.rawHoldThresholdMs;
+      if (rawValue === undefined) {
+        return HoldThreshold.DEFAULT;
+      }
+      if (typeof rawValue !== 'string') {
+        throw new Error('HOLD_THRESHOLD_MS must be a string');
+      }
+      const trimmed = rawValue.trim();
+      if (trimmed.length === 0 || !BASE_10_INTEGER_PATTERN.test(trimmed)) {
+        throw new Error(
+          `HOLD_THRESHOLD_MS must be a base-10 integer between ${HoldThreshold.MIN_MS} and ${HoldThreshold.MAX_MS} inclusive`,
+        );
+      }
+      return HoldThreshold.create(Number(trimmed));
+    } catch (error: unknown) {
+      this.logWarning(
+        `Invalid or unreadable HOLD_THRESHOLD_MS configuration; falling back to default (${HoldThreshold.DEFAULT_MS} ms)`,
+        error,
+      );
+      return HoldThreshold.DEFAULT;
     }
   }
 

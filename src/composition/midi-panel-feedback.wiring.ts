@@ -10,6 +10,7 @@ import { GetPanelLedConfigurationService } from '../application/midi-panel-feedb
 import { LoadPanelLedConfigurationService } from '../application/midi-panel-feedback/load-panel-led-configuration.service';
 import { SyncMidiPanelIndicatorAsyncHandler } from '../application/midi-panel-feedback/sync-midi-panel-indicator.async-handler';
 import type { MidiOutputDeviceFilter } from '../domain/model/midi-panel-feedback/midi-output-device-filter.vo';
+import type { HoldToDimLightTurnedOnEvent } from '../domain/model/shared/hold-to-dim-light-turned-on.event';
 import type { LightToggledEvent } from '../domain/model/shared/light-toggled.event';
 import type { MappedLightStatesSynchronizedEvent } from '../domain/model/shared/mapped-light-states-synchronized.event';
 import type { GetPanelLedConfigurationUseCase } from '../ports/in/midi-panel-feedback/get-panel-led-configuration.use-case';
@@ -81,6 +82,11 @@ export function createMidiPanelFeedbackGraph(
 
   options.eventBus.subscribe<LightToggledEvent>('LIGHT_TOGGLED', (event) =>
     syncMidiPanelIndicatorAsyncHandler.handle(event),
+  );
+  options.eventBus.subscribe<HoldToDimLightTurnedOnEvent>(
+    'HOLD_TO_DIM_LIGHT_TURNED_ON',
+    (event) =>
+      syncMidiPanelIndicatorAsyncHandler.handleHoldToDimTurnedOn(event),
   );
   options.eventBus.subscribe<MappedLightStatesSynchronizedEvent>(
     'MAPPED_LIGHT_STATES_SYNCHRONIZED',

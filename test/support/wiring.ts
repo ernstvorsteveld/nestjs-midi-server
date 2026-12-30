@@ -16,6 +16,7 @@ import { CommandKind } from '../../src/domain/model/shared/command-kind.vo';
 import { CommandStoredEvent } from '../../src/domain/model/shared/command-stored.event';
 import type { LightId } from '../../src/domain/model/shared/light-id.vo';
 import type { LightState } from '../../src/domain/model/shared/light-state.vo';
+import type { HoldToDimLightTurnedOnEvent } from '../../src/domain/model/shared/hold-to-dim-light-turned-on.event';
 import { LightToggledEvent } from '../../src/domain/model/shared/light-toggled.event';
 import type { MappedLightStatesSynchronizedEvent } from '../../src/domain/model/shared/mapped-light-states-synchronized.event';
 import type { LoadLightControlConfigurationUseCase } from '../../src/ports/in/light-control/load-light-control-configuration.use-case';
@@ -46,6 +47,8 @@ export interface IntensityControlConfigOverrides {
   readonly rawIncreaseButtonId?: string;
   readonly rawDecreaseButtonId?: string;
   readonly rawIntensityStep?: string;
+  readonly rawHoldThresholdMs?: string;
+  readonly readHoldThresholdMs?: () => string | undefined;
   readonly unreadable?: boolean;
 }
 
@@ -57,6 +60,8 @@ export interface LightControlTestHarnessOptions {
   readonly rawIncreaseButtonId?: string;
   readonly rawDecreaseButtonId?: string;
   readonly rawIntensityStep?: string;
+  readonly rawHoldThresholdMs?: string;
+  readonly readHoldThresholdMs?: () => string | undefined;
   readonly unreadableIntensityConfig?: boolean;
 }
 
@@ -67,7 +72,16 @@ export interface LightControlTestHarnessOptions {
  */
 class ObservingConsoleLogger implements LoggerPort {
   private readonly delegate = new ConsoleLoggerAdapter();
+  private readonly _infos: string[] = [];
   private readonly _warnings: string[] = [];
+
+  public get recordedInfos(): ReadonlyArray<string> {
+    return [...this._infos];
+  }
+
+  public clearRecordedInfos(): void {
+    this._infos.length = 0;
+  }
 
   public get recordedWarnings(): ReadonlyArray<string> {
     return [...this._warnings];
@@ -78,6 +92,7 @@ class ObservingConsoleLogger implements LoggerPort {
   }
 
   public info(message: string): void {
+    this._infos.push(message);
     this.delegate.info(message);
   }
 
@@ -103,6 +118,7 @@ export class LightControlTestHarness {
   private readonly _graph: LightControlGraph;
   private readonly _synchronizedEvents: MappedLightStatesSynchronizedEvent[] =
     [];
+  private readonly _holdToDimTurnedOnEvents: HoldToDimLightTurnedOnEvent[] = [];
 
   private constructor(
     workspace: TempLightControlWorkspace,
@@ -129,6 +145,12 @@ export class LightControlTestHarness {
         this._synchronizedEvents.push(event);
       },
     );
+    this._eventBus.subscribe<HoldToDimLightTurnedOnEvent>(
+      'HOLD_TO_DIM_LIGHT_TURNED_ON',
+      (event) => {
+        this._holdToDimTurnedOnEvents.push(event);
+      },
+    );
 
     this._graph = createLightControlGraph({
       lightCatalogFilePath: this.workspace.lightCatalogFilePath,
@@ -146,6 +168,10 @@ export class LightControlTestHarness {
           rawDecreaseButtonId:
             this._intensityConfigOverrides.rawDecreaseButtonId,
           rawIntensityStep: this._intensityConfigOverrides.rawIntensityStep,
+          rawHoldThresholdMs:
+            this._intensityConfigOverrides.rawHoldThresholdMs,
+          readHoldThresholdMs:
+            this._intensityConfigOverrides.readHoldThresholdMs,
         };
       },
       hueBridgeConfig: {
@@ -191,6 +217,8 @@ export class LightControlTestHarness {
         rawIncreaseButtonId: options.rawIncreaseButtonId,
         rawDecreaseButtonId: options.rawDecreaseButtonId,
         rawIntensityStep: options.rawIntensityStep,
+        rawHoldThresholdMs: options.rawHoldThresholdMs,
+        readHoldThresholdMs: options.readHoldThresholdMs,
         unreadable: options.unreadableIntensityConfig,
       },
       {
@@ -201,6 +229,7 @@ export class LightControlTestHarness {
   }
 
   public async dispose(): Promise<void> {
+    this._graph.clearHoldTimers();
     try {
       await this.hueBridgeStub.stop();
     } finally {
@@ -272,6 +301,22 @@ export class LightControlTestHarness {
 
   public clearSynchronizedEvents(): void {
     this._synchronizedEvents.length = 0;
+  }
+
+  public get holdToDimTurnedOnEvents(): ReadonlyArray<HoldToDimLightTurnedOnEvent> {
+    return [...this._holdToDimTurnedOnEvents];
+  }
+
+  public clearHoldToDimTurnedOnEvents(): void {
+    this._holdToDimTurnedOnEvents.length = 0;
+  }
+
+  public get recordedInfos(): ReadonlyArray<string> {
+    return this._logger.recordedInfos;
+  }
+
+  public clearRecordedInfos(): void {
+    this._logger.clearRecordedInfos();
   }
 
   public get recordedWarnings(): ReadonlyArray<string> {
@@ -413,6 +458,7 @@ export interface MidiPanelFeedbackTestHarnessOptions {
   readonly rawIncreaseButtonId?: string;
   readonly rawDecreaseButtonId?: string;
   readonly rawIntensityStep?: string;
+  readonly rawHoldThresholdMs?: string;
   readonly unreadableIntensityConfig?: boolean;
   readonly readLedOnVelocity?: () => string | undefined;
   readonly readLedOffVelocity?: () => string | undefined;
@@ -514,6 +560,10 @@ export class MidiPanelFeedbackTestHarness {
           rawDecreaseButtonId:
             this._intensityConfigOverrides.rawDecreaseButtonId,
           rawIntensityStep: this._intensityConfigOverrides.rawIntensityStep,
+          rawHoldThresholdMs:
+            this._intensityConfigOverrides.rawHoldThresholdMs,
+          readHoldThresholdMs:
+            this._intensityConfigOverrides.readHoldThresholdMs,
         };
       },
       hueBridgeConfig: {
@@ -564,6 +614,7 @@ export class MidiPanelFeedbackTestHarness {
         rawIncreaseButtonId: options.rawIncreaseButtonId,
         rawDecreaseButtonId: options.rawDecreaseButtonId,
         rawIntensityStep: options.rawIntensityStep,
+        rawHoldThresholdMs: options.rawHoldThresholdMs,
         unreadable: options.unreadableIntensityConfig,
       },
       {
@@ -581,6 +632,7 @@ export class MidiPanelFeedbackTestHarness {
   }
 
   public async dispose(): Promise<void> {
+    this._lightControlGraph.clearHoldTimers();
     this.closeMidiOutputPorts();
     try {
       await this.hueBridgeStub.stop();
@@ -655,6 +707,14 @@ export class MidiPanelFeedbackTestHarness {
 
   public closeMidiOutputPorts(): void {
     this._midiPanelFeedbackGraph.closePorts();
+  }
+
+  public get recordedInfos(): ReadonlyArray<string> {
+    return this._logger.recordedInfos;
+  }
+
+  public clearRecordedInfos(): void {
+    this._logger.clearRecordedInfos();
   }
 
   public get recordedWarnings(): ReadonlyArray<string> {

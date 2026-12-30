@@ -42,6 +42,10 @@ const FORBIDDEN_DOMAIN_BEHAVIOR_METHODS: ReadonlySet<string> = new Set([
   'isEnabled',
   'computeExpiration',
   'matchesDeviceName',
+  'opposite',
+  'planLightIntensityRamp',
+  'recordHoldToDimTurnOn',
+  'classifyInput',
 ]);
 
 function exportsIdentifier(

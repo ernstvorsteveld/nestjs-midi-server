@@ -12,7 +12,10 @@ type CommandAcceptedResponsePayload =
 type ErrorResponsePayload = components['schemas']['ErrorResponsePayload'];
 import { MidiHardwareInputAdapter } from '../../../../src/adapters/in/midi/midi-hardware-input.adapter';
 import { AppModule } from '../../../../src/app.module';
-import { NoteOnMessage } from '../../../../src/domain/model/light-control/midi-input.vo';
+import {
+  NoteOffMessage,
+  NoteOnMessage,
+} from '../../../../src/domain/model/light-control/midi-input.vo';
 import { ButtonId } from '../../../../src/domain/model/shared/button-id.vo';
 import { CommandKind } from '../../../../src/domain/model/shared/command-kind.vo';
 import { CommandStatus } from '../../../../src/domain/model/shared/command-status.vo';
@@ -58,6 +61,7 @@ const MANAGED_ENV_KEYS = [
   'MIDI_PANEL_LIGHT_STATE_SYNC_INTERVAL_SECONDS',
   'MIDI_PANEL_LED_ON_VELOCITY',
   'MIDI_PANEL_LED_OFF_VELOCITY',
+  'HOLD_THRESHOLD_MS',
   'LIGHT_CATALOG_FILE_PATH',
   'BUTTON_MAPPINGS_FILE_PATH',
   'COMMAND_STORE_FILE_PATH',
@@ -76,6 +80,7 @@ interface BootApplicationOptions {
   readonly midiPanelLightStateSyncIntervalSeconds?: string | null;
   readonly midiPanelLedOnVelocity?: string;
   readonly midiPanelLedOffVelocity?: string;
+  readonly holdThresholdMs?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -463,6 +468,12 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
     } else {
       process.env.MIDI_PANEL_LIGHT_STATE_SYNC_INTERVAL_SECONDS =
         options.midiPanelLightStateSyncIntervalSeconds ?? '0';
+    }
+
+    if (options.holdThresholdMs !== undefined) {
+      process.env.HOLD_THRESHOLD_MS = options.holdThresholdMs;
+    } else {
+      delete process.env.HOLD_THRESHOLD_MS;
     }
 
     const moduleRef = await Test.createTestingModule({
@@ -1919,5 +1930,112 @@ describe('MIDI Panel Feedback (Real AppModule Lifecycle & HTTP Integration)', ()
       app = undefined;
       await expect(nestApp.close()).resolves.toBeUndefined();
     }, 15_000);
+  });
+
+  describe('Direct Hold-to-Dim turn-on indicator synchronization, self-echo suppression & timer teardown (EARS 2.1, 3.6, 4.3)', () => {
+    it('illuminates virtual MIDI device immediately on Hold-to-Dim OFF -> ON with sync interval 0 s and suppresses matching positive-velocity self-echo without starting press tracking or a ramp (EARS 2.1, 3.6, 4.3)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      const virtualDevice = await createVirtualDevice(prefix, 'hold-dim');
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: false,
+        dimmable: true,
+      });
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLedOnVelocity: '103',
+        midiPanelSelfEchoSuppressionMs: '2000',
+        midiPanelLightStateSyncIntervalSeconds: '0',
+        holdThresholdMs: '30',
+      });
+      const env = requireTestEnv();
+      const receiveMidiInputUseCase = nestApp.get<ReceiveMidiInputUseCase>(
+        RECEIVE_MIDI_INPUT_USE_CASE,
+      );
+
+      const press = await receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
+      );
+      expect(press.outcome).toBe('HOLD_PRESS_STARTED');
+
+      await waitForCondition(
+        () => env.hueBridgeStub.getActiveRamp('hue-light-1'),
+        {
+          timeoutMs: 2000,
+          intervalMs: 10,
+          description: 'Hold-to-Dim ramp to start on hue-light-1',
+        },
+      );
+      expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(true);
+      expect(await waitForMessageCount(virtualDevice, 1)).toEqual([
+        [NOTE_ON_CHANNEL_1_STATUS, 64, 103],
+      ]);
+
+      const release = await receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(release.outcome).toBe('HOLD_RAMP_STOPPED');
+      await waitForCondition(
+        () => env.hueBridgeStub.getActiveRamp('hue-light-1') === undefined,
+        {
+          timeoutMs: 2000,
+          intervalMs: 10,
+          description: 'Hold-to-Dim ramp to stop on hue-light-1',
+        },
+      );
+      env.hueBridgeStub.clearRecordedCalls();
+
+      const echo = await receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(103)),
+      );
+      expect(echo.outcome).toBe('IGNORED_SELF_ECHO');
+      if (echo.outcome === 'IGNORED_SELF_ECHO') {
+        expect(echo.buttonId.value).toBe(64);
+      }
+
+      const postEchoRelease = await receiveMidiInputUseCase.execute(
+        NoteOffMessage.create(ButtonId.create(64), MidiVelocity.create(0)),
+      );
+      expect(postEchoRelease).toEqual({ outcome: 'IGNORED_NON_TRIGGERING' });
+      expect(env.hueBridgeStub.getActiveRamp('hue-light-1')).toBeUndefined();
+      expect(env.hueBridgeStub.getRecordedCalls()).toEqual([]);
+    });
+
+    it('cancels pending Hold-to-Dim timer cleanly on app.close() (OnModuleDestroy) with zero open handles and zero post-shutdown Hue Bridge calls (EARS 4.3)', async () => {
+      const prefix = createUniqueMidiPortPrefix();
+      await configureStandardCatalogAndMappings({
+        light1InitialOn: false,
+        dimmable: true,
+      });
+
+      const nestApp = await bootApplication({
+        midiPanelOutputDeviceFilter: prefix,
+        midiPanelLightStateSyncIntervalSeconds: '0',
+        holdThresholdMs: '500',
+      });
+      const env = requireTestEnv();
+      const receiveMidiInputUseCase = nestApp.get<ReceiveMidiInputUseCase>(
+        RECEIVE_MIDI_INPUT_USE_CASE,
+      );
+
+      const press = await receiveMidiInputUseCase.execute(
+        NoteOnMessage.create(ButtonId.create(64), MidiVelocity.create(90)),
+      );
+      expect(press.outcome).toBe('HOLD_PRESS_STARTED');
+      expect(env.hueBridgeStub.getRecordedCalls()).toEqual([]);
+
+      app = undefined;
+      await expect(nestApp.close()).resolves.toBeUndefined();
+
+      const closedAt = Date.now();
+      await waitForCondition(() => Date.now() - closedAt >= 650, {
+        timeoutMs: 2000,
+        intervalMs: 25,
+        description: '650 ms to elapse past cancelled 500 ms HoldThreshold',
+      });
+      expect(env.hueBridgeStub.getRecordedCalls()).toEqual([]);
+      expect(env.hueBridgeStub.getLightOnState('hue-light-1')).toBe(false);
+      expect(env.hueBridgeStub.getActiveRamp('hue-light-1')).toBeUndefined();
+    });
   });
 });

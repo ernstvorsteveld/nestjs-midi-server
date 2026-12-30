@@ -48,6 +48,21 @@ export class IntensityDirection {
     }
   }
 
+  public opposite(): IntensityDirection {
+    switch (this.value) {
+      case 'INCREASE':
+        return IntensityDirection.DECREASE;
+      case 'DECREASE':
+        return IntensityDirection.INCREASE;
+      default: {
+        const exhaustiveCheck: never = this.value;
+        throw new InvalidIntensityDirectionError(
+          `Invalid IntensityDirection value: ${String(exhaustiveCheck)}`,
+        );
+      }
+    }
+  }
+
   public equals(other: IntensityDirection): boolean {
     return this.value === other.value;
   }

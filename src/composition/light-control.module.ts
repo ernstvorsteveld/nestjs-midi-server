@@ -1,7 +1,9 @@
 import {
   type DynamicModule,
+  Inject,
   Module,
   type ModuleMetadata,
+  type OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { APP_FILTER } from '@nestjs/core';
@@ -73,7 +75,16 @@ export interface LightControlModuleOptions {
 }
 
 @Module({})
-export class LightControlModule {
+export class LightControlModule implements OnModuleDestroy {
+  public constructor(
+    @Inject(LIGHT_CONTROL_GRAPH)
+    private readonly graph: LightControlGraph,
+  ) {}
+
+  public onModuleDestroy(): void {
+    this.graph.clearHoldTimers();
+  }
+
   public static register(options?: LightControlModuleOptions): DynamicModule {
     return {
       module: LightControlModule,
@@ -131,6 +142,8 @@ export class LightControlModule {
                   'INTENSITY_DECREASE_BUTTON_ID',
                 ),
                 rawIntensityStep: configService.get<string>('INTENSITY_STEP'),
+                rawHoldThresholdMs:
+                  configService.get<string>('HOLD_THRESHOLD_MS'),
               }),
               hueBridgeConfig: {
                 baseUrl: normalizeHueBridgeBaseUrl(

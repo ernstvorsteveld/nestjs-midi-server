@@ -4,8 +4,8 @@
 
 ## Current Status
 
-- **Phase / Task**: `Phase 4 — Slice 13 (Tasks 13.1 & 13.2 — Reusable MIDI portProbe & Batch sendNoteOnIndicators)`
-- **Iteration**: `1/3`
+- **Phase / Task**: `Phase 4 — Slice 14 (Tasks 14.1 & 14.2) + Iteration 2/3 V-1 Race Fix`
+- **Iteration**: `2/3`
 - **Verdict**: `PASS`
 - **Reviewed Artifacts**:
   - `.kiro/specs/midi-panel-feedback/requirements.md`
@@ -13,9 +13,12 @@
   - `.kiro/specs/midi-panel-feedback/tasks.md`
   - `docs/glossary.md`
   - `project.md`
-  - `src/ports/out/midi-panel-feedback/midi-output.port.ts`
-  - `src/adapters/out/midi/midi-hardware-output.adapter.ts`
+  - `src/domain/model/shared/hold-to-dim-light-turned-on.event.ts`
+  - `src/application/light-control/hold-to-dim.coordinator.ts`
   - `src/application/midi-panel-feedback/sync-midi-panel-indicator.async-handler.ts`
+  - `src/composition/midi-panel-feedback.wiring.ts`
+  - `test/support/wiring.ts`
+  - `test/ports/in/light-control/receive-midi-input.use-case.spec.ts`
   - `test/ports/in/midi-panel-feedback/sync-midi-panel-indicator.spec.ts`
   - `test/adapters/in/lifecycle/midi-panel-feedback-startup.adapter.spec.ts`
 
@@ -23,13 +26,13 @@
 
 *(Mark `[x]` pass, `[ ]` fail, or `N/A` if not applicable to the current phase/task.)*
 
-- [x] **EARS & Traceability**: Tasks `13.1` & `13.2` align 1-to-1 with approved `design.md` and EARS `2.1`–`2.2`, `3.1`–`3.4`, `3.6`–`3.7`, `4.1`–`4.2`, `4.6`, and `4.8` across `MidiOutputPort`, `MidiHardwareOutputAdapter`, `SyncMidiPanelIndicatorAsyncHandler`, and both inbound/lifecycle test suites with zero weakened or skipped tests.
-- [x] **Strict Scope & Glossary**: Preflight verified (`project.md` has zero `<...>` placeholders; `docs/glossary.md` Markdown table intact; TypeScript & NestJS rules active). Zero unsolicited scope, zero file deletions, zero sensitive-file or OpenAPI changes, and consistent Ubiquitous Language (`NoteOnIndicatorSignal`, `MidiOutputDeviceFilter`, `ButtonId`, `PanelLedConfiguration`).
-- [x] **DDD Rules**: Pure capability boundaries preserved; `midi-panel-feedback/` has zero imports from `light-control/`, uses typed domain VOs and `ReadonlyArray<NoteOnIndicatorSignal>`, and contains zero banned terms.
-- [x] **Hexagonal Dependencies**: `MidiOutputPort` (`src/ports/out/midi-panel-feedback/midi-output.port.ts`) is a pure TypeScript interface (zero `Symbol` exports, depends only on `domain/model`); `MidiHardwareOutputAdapter` (`src/adapters/out/midi/midi-hardware-output.adapter.ts`) is pure TypeScript (zero `@nestjs/*`, zero raw `console.*`, logs strictly via `LoggerPort`), implements lazy reusable `portProbe` (closed/recreated on error and closed/cleared in `closePorts()`), single-probe batch `sendNoteOnIndicators` with stale-port pruning and per-port/per-signal `try/catch` fault isolation, and `sendNoteOnIndicator` delegation; `SyncMidiPanelIndicatorAsyncHandler` implements zero `ports/in` interfaces, records positive-velocity self-echo entries inside per-observation `try/catch` with `hasConnectedTargetDevices()` guards strictly before a single `sendNoteOnIndicators(signals)` batch call, and isolates all errors via `LoggerPort`.
-- [x] **Command-First & Pagination**: No new mutating commands or collection queries introduced; `SyncMidiPanelIndicatorAsyncHandler` preserves `CommandId` idempotency (`inFlightCommandIds` + bounded FIFO `processedCommandIds`) on `LightToggledEvent` and full-refresh batch delivery on `MappedLightStatesSynchronizedEvent`.
+- [x] **EARS & Traceability**: Tasks `14.1`–`14.2` align 1-to-1 with approved `design.md` and EARS `2.1`, `3.1`, `3.3`, `3.4`, `3.6`, `3.7`, and `4.3` (plus `light-control` `10.3`–`10.11` under the `V-1` polling fix) with zero weakened or skipped tests.
+- [x] **Strict Scope & Glossary**: Preflight verified (`project.md` has zero `<...>` placeholders; `docs/glossary.md` Markdown table intact; active TypeScript & NestJS rules in `AGENTS.md`). Zero unsolicited scope, zero file deletions, zero sensitive-file or OpenAPI changes, and consistent Ubiquitous Language.
+- [x] **DDD Rules**: `midi-panel-feedback/` remains strictly decoupled from `light-control/` (subscribes solely via shared `HoldToDimLightTurnedOnEvent`); pure typed domain VOs and zero banned terms or domain logging.
+- [x] **Hexagonal Dependencies**: `HoldToDimCoordinator` (`src/application/light-control/hold-to-dim.coordinator.ts`) emits `LoggerPort.info` strictly after transitioning `activeButtonStates` to `phase: 'RAMPING'` (zero raw `console.*`, zero `@nestjs/*`, zero `midi-panel-feedback/` imports); `SyncMidiPanelIndicatorAsyncHandler` (`src/application/midi-panel-feedback/sync-midi-panel-indicator.async-handler.ts`) implements zero `ports/in` interfaces, reuses shared `prepareIndicatorSignal(...)` with pre-send positive-velocity self-echo registration and `hasConnectedTargetDevices()` guards, isolates errors in `handleHoldToDimTurnedOn(...)` via `LoggerPort.error`, and has zero `light-control/` imports; `src/composition/midi-panel-feedback.wiring.ts` stays pure TypeScript (zero `@nestjs/*`) subscribing `'HOLD_TO_DIM_LIGHT_TURNED_ON'` on generic `InProcessAsyncEventBusAdapter`.
+- [x] **Command-First & Pagination**: No new mutating commands or collection queries introduced; `SyncMidiPanelIndicatorAsyncHandler` preserves `CommandId` idempotency on `LightToggledEvent`, fault-isolated `HoldToDimLightTurnedOnEvent` handling (independent of `LightStateSynchronizationInterval`), and batch delivery on `MappedLightStatesSynchronizedEvent`.
 - N/A **OpenAPI & REST** *(if HTTP API)*: Not applicable (no HTTP endpoints, `<openapi-spec>`, or `docs/api-examples.md` changes in scope).
-- [x] **TDD & Testing Rules** *(Phase 4)*: Both `test/ports/in/midi-panel-feedback/sync-midi-panel-indicator.spec.ts` and `test/adapters/in/lifecycle/midi-panel-feedback-startup.adapter.spec.ts` drive real inbound boundaries and real `AppModule` over real `MidiVirtualDeviceStub` ports and `HueBridgeHttpStub` with zero mocking (`jest.mock`/`spyOn`/`fn`), zero direct `setTimeout` sleeps (polling via `waitForCondition` / `waitForMessageCount` / `waitForPortUnregistered`), zero direct domain behavior calls, full 3-button ascending `ButtonId` batch delivery + self-echo suppression + mid-run disconnect pruning + `closeMidiOutputPorts()` / `app.close()` teardown coverage.
+- [x] **TDD & Testing Rules** *(Phase 4)*: `ObservingConsoleLogger` (`test/support/wiring.ts`) transparently delegates to real `ConsoleLoggerAdapter` (zero mocks/fakes), exposing `recordedInfos` / `clearRecordedInfos()` on both harnesses, and `MidiPanelFeedbackTestHarness` passes `rawHoldThresholdMs` through to shared `createLightControlGraph(...)` and calls `clearHoldTimers()` in `dispose()`. `receive-midi-input.use-case.spec.ts` (`waitForActiveRamp`) and `sync-midi-panel-indicator.spec.ts` (`waitForRampStarted` + `waitForRampStopped`) deterministically poll both `hueBridgeStub.getActiveRamp(lightId)` and post-`RAMPING` `LoggerPort.info` count (`> baseline`, delimiter-safe `lightId=` matching) eliminating the `V-1` `STARTING_RAMP` vs `RAMPING` release race; `midi-panel-feedback-startup.adapter.spec.ts` boots real `AppModule` over `MidiVirtualDeviceStub` and `HueBridgeHttpStub` with deterministic `getActiveRamp === undefined` stop polling prior to `clearRecordedCalls()` and clean `app.close()` timer-cancellation verification. Zero `jest.mock`/`doMock`/`spyOn`/`fn`, zero direct `setTimeout` in `*.spec.ts`, and zero direct domain behavior calls.
 
 ## Blocking Findings
 
@@ -37,7 +40,7 @@ None.
 
 ## Non-Blocking Notes
 
-- None.
+- In `test/ports/in/midi-panel-feedback/sync-midi-panel-indicator.spec.ts`, Hold-to-Dim self-echo coverage exercises matching echo (`3.6`), non-matching velocity (`3.7`), and `0 ms` window (`3.7`), while post-window expiration (`3.7`) on dimmable button `64` returning `HOLD_PRESS_STARTED` is covered earlier in the same suite.
 
 ## Review History
 
@@ -76,3 +79,9 @@ None.
 | `Phase 2 Update: design.md (Operational, Hardware & Container Hardening)` | `1/3` | `PASS` | Audited reusable `portProbe` lifecycle, batch `MidiOutputPort.sendNoteOnIndicators`, `SyncMidiPanelIndicatorAsyncHandler` pre-send echo batching + fault isolation, `OnModuleDestroy` `SIGTERM`/`SIGINT` teardown, and bulk `/light` test alignment against EARS `1.1`–`4.10`, `docs/glossary.md`, and DDD/Hexagonal/testing rules; passed with zero blocking findings. |
 | `Phase 3 Update: tasks.md (Operational & Hardware MIDI Output Hardening)` | `1/3` | `PASS` | Completed `[x]` Slices 1–12 untouched; appended Slice 13 (`13.1`–`13.2`) executes first (Step 1 of 2 before `light-control` Slice 19), aligns 1-to-1 with approved `design.md` (`MidiOutputPort.sendNoteOnIndicators`, reusable lazy `portProbe`, single-probe batch delivery with pre-send self-echo registration & per-port/per-signal fault isolation, and clean `closePorts()`/`OnModuleDestroy` teardown), preserves EARS `2.1`–`2.2`/`3.1`–`3.4`/`3.6`–`3.7`/`4.1`–`4.2`/`4.6`/`4.8` with real `MidiVirtualDeviceStub` tests and zero mocks/sleeps/deletions/sensitive-file changes. |
 | `Phase 4 — Slice 13 (Tasks 13.1 & 13.2)` | `1/3` | `PASS` | Static audit of `MidiOutputPort.sendNoteOnIndicators`, reusable lazy `portProbe` + single-probe batch delivery with stale-port pruning & per-port/per-signal fault isolation in `MidiHardwareOutputAdapter`, pre-send self-echo batching in `SyncMidiPanelIndicatorAsyncHandler`, and multi-button batch/disconnect/teardown tests in `sync-midi-panel-indicator.spec.ts` and `midi-panel-feedback-startup.adapter.spec.ts` passed across all EARS (`2.1`–`2.2`, `3.1`–`3.4`, `3.6`–`3.7`, `4.1`–`4.2`, `4.6`, `4.8`), DDD, hexagonal, and zero-mock testing rules with zero blocking findings. |
+| `Phase 1 Update: requirements.md (Direct Hold-to-Dim Indicator & Echo Sync)` | `1/3` | `PASS` | Audited `docs/glossary.md` and updated `requirements.md` (`Introduction`, `2.1`, `3.6`, `4.3`); EARS grammar/formatting, stable IDs, problem-space purity, cross-capability non-duplication, and Hold-to-Dim turn-on indicator & self-echo suppression semantics passed with zero blocking findings. |
+| `Phase 2 Update: design.md (Direct Hold-to-Dim Indicator & Echo Sync)` | `1/3` | `FAIL` | Decoupled `HoldToDimLightTurnedOnEvent` handling (`2.1`, `3.6`, `4.3`), pre-send self-echo registration, and zero-mock testing strategy pass, but 1 blocking finding (`R-2`, owner: `Architect`) requires syncing Overview/Architecture/`InProcessAsyncEventBusAdapter`/`midi-panel-feedback.wiring.ts` (`design.md#L11,L24,L49,L62,L310,L318`) to include `HoldToDimLightTurnedOnEvent` (`'HOLD_TO_DIM_LIGHT_TURNED_ON'`). |
+| `Phase 2 Update: design.md (Direct Hold-to-Dim Indicator & Echo Sync)` | `2/3` | `PASS` | Prior blocking finding `R-2` cleanly resolved (`HoldToDimLightTurnedOnEvent` / `'HOLD_TO_DIM_LIGHT_TURNED_ON'` synced across Overview, Architecture tree, Shared Primitives, `SyncMidiPanelIndicatorAsyncHandler`, `InProcessAsyncEventBusAdapter`, and `midi-panel-feedback.wiring.ts`, plus `LightControlModule` shutdown timer cleanup); full EARS (`1.1`–`4.10`, incl. `2.1`, `3.6`, `4.3`), cross-capability decoupling, DDD, hexagonal, and zero-mock testing compliance verified with zero blocking findings. |
+| `Phase 3: tasks.md (Hold-to-Dim Slice 14)` | `1/3` | `PASS` | Audited Slice 14 against approved Phase 1 EARS (`2.1`, `3.1`, `3.3`, `3.4`, `3.6`, `3.7`, `4.3`) and Phase 2 design; verified post-Slice-21 execution ordering, strict Red-before-Green coverage (`sync-midi-panel-indicator` + real `AppModule` teardown), zero cross-capability coupling (shared `HoldToDimLightTurnedOnEvent` only), architecture-test compatibility, and zero sensitive-file/OpenAPI/deletion drift. |
+| `Phase 4 — Slice 14 (Tasks 14.1 & 14.2 — Direct Hold-to-Dim MIDI Panel LED Sync)` | `1/3` | `PASS` | Final static audit of `HoldToDimLightTurnedOnEvent`, `SyncMidiPanelIndicatorAsyncHandler.handleHoldToDimTurnedOn`, pure-TS `midi-panel-feedback.wiring.ts` `'HOLD_TO_DIM_LIGHT_TURNED_ON'` subscription, `test/support/wiring.ts`, and real-transport/real-`AppModule` tests in `sync-midi-panel-indicator.spec.ts` and `midi-panel-feedback-startup.adapter.spec.ts` passed with zero blocking findings. |
+| `Phase 4 — Slice 14 (Tasks 14.1 & 14.2) + Iteration 2/3 V-1 Race Fix` | `2/3` | `PASS` | Re-audit of `V-1` race fix (`HoldToDimCoordinator` post-`RAMPING` `LoggerPort.info`, `ObservingConsoleLogger.recordedInfos` in `test/support/wiring.ts`, deterministic `RAMPING`/stop polling across `receive-midi-input.use-case.spec.ts`, `sync-midi-panel-indicator.spec.ts`, and `midi-panel-feedback-startup.adapter.spec.ts`) alongside Slice 14 (`SyncMidiPanelIndicatorAsyncHandler.handleHoldToDimTurnedOn`, shared `prepareIndicatorSignal`, and `'HOLD_TO_DIM_LIGHT_TURNED_ON'` subscription in `midi-panel-feedback.wiring.ts`) passed all EARS (`2.1`, `3.1`, `3.3`, `3.4`, `3.6`, `3.7`, `4.3`), DDD, hexagonal, and zero-mock/zero-sleep testing compliance checks with zero blocking findings. |

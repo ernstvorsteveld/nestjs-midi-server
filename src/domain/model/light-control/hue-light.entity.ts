@@ -7,6 +7,7 @@ import {
 } from './errors';
 import { IntensityDirection } from './intensity-direction.vo';
 import { IntensityStep } from './intensity-step.vo';
+import { LightIntensityRampPlan } from './light-intensity-ramp-plan.vo';
 import { LightIntensity } from './light-intensity.vo';
 import { LightName } from './light-name.vo';
 import { MinimumDimLevel } from './minimum-dim-level.vo';
@@ -85,6 +86,58 @@ export class HueLight {
       Math.max(effectiveMinimumDimLevel.value, normalized),
     );
     return LightIntensity.create(clamped);
+  }
+
+  public planLightIntensityRamp(
+    currentIntensity: LightIntensity,
+    effectiveMinimumDimLevel: MinimumDimLevel,
+    previousDirection: IntensityDirection | undefined,
+  ): LightIntensityRampPlan {
+    if (!this.dimmingCapability.isDimmable) {
+      throw new LightNotDimmableError(
+        `Hue Light '${this.lightId.value}' is not a Dimmable Light`,
+      );
+    }
+
+    let direction: IntensityDirection =
+      previousDirection === undefined
+        ? IntensityDirection.INCREASE
+        : previousDirection.opposite();
+
+    if (currentIntensity.value >= LightIntensity.MAX_VALUE) {
+      direction = IntensityDirection.DECREASE;
+    } else if (currentIntensity.value <= effectiveMinimumDimLevel.value) {
+      direction = IntensityDirection.INCREASE;
+    }
+
+    let targetIntensity: LightIntensity;
+    switch (direction.value) {
+      case 'INCREASE': {
+        targetIntensity = LightIntensity.create(LightIntensity.MAX_VALUE);
+        break;
+      }
+      case 'DECREASE': {
+        targetIntensity = LightIntensity.create(effectiveMinimumDimLevel.value);
+        break;
+      }
+      default: {
+        const exhaustiveCheck: never = direction.value;
+        throw new InvalidIntensityDirectionError(
+          `Unsupported intensity direction: ${String(exhaustiveCheck)}`,
+        );
+      }
+    }
+
+    const brightnessDelta = Math.max(
+      0,
+      Math.round(Math.abs(targetIntensity.value - currentIntensity.value) * 100) /
+        100,
+    );
+    return LightIntensityRampPlan.create(
+      direction,
+      targetIntensity,
+      brightnessDelta,
+    );
   }
 
   public equals(other: HueLight): boolean {

@@ -140,6 +140,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
       readonly rawIncreaseButtonId?: string;
       readonly rawDecreaseButtonId?: string;
       readonly rawIntensityStep?: string;
+      readonly rawHoldThresholdMs?: string;
       readonly extraMappings?: ReadonlyArray<ButtonMappingFixtureEntry>;
     } = {},
   ): Promise<MidiHardwareInputAdapter> => {
@@ -153,12 +154,14 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
     if (
       options.rawIncreaseButtonId !== undefined ||
       options.rawDecreaseButtonId !== undefined ||
-      options.rawIntensityStep !== undefined
+      options.rawIntensityStep !== undefined ||
+      options.rawHoldThresholdMs !== undefined
     ) {
       testSupport.setIntensityControlConfigOverrides({
         rawIncreaseButtonId: options.rawIncreaseButtonId,
         rawDecreaseButtonId: options.rawDecreaseButtonId,
         rawIntensityStep: options.rawIntensityStep,
+        rawHoldThresholdMs: options.rawHoldThresholdMs,
       });
     }
 
@@ -422,6 +425,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
       });
 
       await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      await midiAdapter.handleRawMidiMessage([0x80, 64, 0]);
       await waitForProcessedToggleCount(testSupport, 1);
       expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(
         true,
@@ -482,6 +486,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
       });
 
       await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      await midiAdapter.handleRawMidiMessage([0x80, 64, 0]);
       await waitForProcessedToggleCount(testSupport, 1);
       testSupport.hueBridgeStub.clearRecordedCalls();
 
@@ -513,6 +518,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
       expect(testSupport.hueBridgeStub.getRecordedCalls()).toEqual([]);
 
       await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      await midiAdapter.handleRawMidiMessage([0x80, 64, 0]);
       await waitForProcessedToggleCount(testSupport, 1);
 
       await midiAdapter.handleRawMidiMessage([0x90, 36, 100]);
@@ -542,6 +548,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
       expect(testSupport.hueBridgeStub.getRecordedCalls()).toEqual([]);
 
       await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      await midiAdapter.handleRawMidiMessage([0x80, 64, 0]);
       await waitForProcessedToggleCount(testSupport, 2);
 
       await midiAdapter.handleRawMidiMessage([0x90, 36, 100]);
@@ -560,6 +567,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
       });
 
       await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      await midiAdapter.handleRawMidiMessage([0x80, 64, 0]);
       await waitForProcessedToggleCount(testSupport, 1);
       testSupport.hueBridgeStub.clearRecordedCalls();
 
@@ -596,6 +604,7 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
 
       // Turn Desk Lamp ON via 64, then press colliding 36 -> increases brightness instead of toggling OFF
       await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      await midiAdapter.handleRawMidiMessage([0x80, 64, 0]);
       await waitForProcessedToggleCount(testSupport, 1);
 
       await midiAdapter.handleRawMidiMessage([0x90, 36, 100]);
@@ -611,6 +620,134 @@ describe('MidiHardwareInputAdapter (Driving MIDI Adapter)', () => {
       expect(
         testSupport.hueBridgeStub.getLightBrightness('hue-dimmable-1'),
       ).toBe(50);
+    });
+  });
+
+  describe('Raw MIDI Direct Hold-to-Dim Control (EARS 10.3-10.8)', () => {
+    it('toggles a dimmable light on short-press + release ([0x90, 64, 100] then [0x80, 64, 0] or [0x90, 64, 0]) before HoldThreshold without toggling on press alone (EARS 10.3)', async () => {
+      const testSupport = requireSupport();
+      const midiAdapter = await configureIntensityLightsAndAdapter(testSupport, {
+        dimmable1InitialOn: false,
+        rawHoldThresholdMs: '500',
+      });
+
+      await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      expect(await testSupport.readCommandStore()).toEqual([]);
+      expect(testSupport.hueBridgeStub.getRecordedCalls()).toEqual([]);
+
+      await midiAdapter.handleRawMidiMessage([0x80, 64, 0]);
+      await waitForProcessedToggleCount(testSupport, 1);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(
+        true,
+      );
+      expect(
+        testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1'),
+      ).toBeUndefined();
+
+      await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      await midiAdapter.handleRawMidiMessage([0x90, 64, 0]);
+      await waitForProcessedToggleCount(testSupport, 2);
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(
+        false,
+      );
+    });
+
+    it('starts dimming_delta ramp past HoldThreshold (turning OFF dimmable light ON first), stops on [0x80, 64, 0], alternates direction, and stops on [0x90, 64, 0] (EARS 10.4-10.7)', async () => {
+      const testSupport = requireSupport();
+      const midiAdapter = await configureIntensityLightsAndAdapter(testSupport, {
+        dimmable1InitialOn: false,
+        dimmable1Brightness: 40,
+        dimmable1MinDimLevel: 5,
+        rawHoldThresholdMs: '30',
+      });
+
+      await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      const firstRamp = await waitForCondition(
+        () => testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1'),
+        { description: 'first raw MIDI hold ramp to become active' },
+      );
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(
+        true,
+      );
+      expect(firstRamp).toMatchObject({ action: 'up', brightnessDelta: 60 });
+      expect(await testSupport.readCommandStore()).toEqual([]);
+
+      await midiAdapter.handleRawMidiMessage([0x80, 64, 0]);
+      expect(
+        testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1'),
+      ).toBeUndefined();
+      const putsAfterFirstStop = testSupport.hueBridgeStub
+        .getCallsForLight('hue-dimmable-1')
+        .filter((call) => call.method === 'PUT');
+      expect(
+        putsAfterFirstStop[putsAfterFirstStop.length - 1].requestBody,
+      ).toEqual({ dimming_delta: { action: 'stop' } });
+      expect(await testSupport.readCommandStore()).toEqual([]);
+
+      await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      const secondRamp = await waitForCondition(
+        () => testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1'),
+        { description: 'second raw MIDI hold ramp to become active' },
+      );
+      expect(secondRamp).toMatchObject({ action: 'down', brightnessDelta: 35 });
+
+      await midiAdapter.handleRawMidiMessage([0x90, 64, 0]);
+      expect(
+        testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1'),
+      ).toBeUndefined();
+      const putsAfterSecondStop = testSupport.hueBridgeStub
+        .getCallsForLight('hue-dimmable-1')
+        .filter((call) => call.method === 'PUT');
+      expect(
+        putsAfterSecondStop[putsAfterSecondStop.length - 1].requestBody,
+      ).toEqual({ dimming_delta: { action: 'stop' } });
+      expect(testSupport.hueBridgeStub.getLightOnState('hue-dimmable-1')).toBe(
+        true,
+      );
+      expect(await testSupport.readCommandStore()).toEqual([]);
+    });
+
+    it('ignores duplicate [0x90, 64, 100] presses while pressed before HoldThreshold and while actively ramping (EARS 10.8)', async () => {
+      const testSupport = requireSupport();
+      const midiAdapter = await configureIntensityLightsAndAdapter(testSupport, {
+        dimmable1InitialOn: true,
+        dimmable1Brightness: 40,
+        dimmable1MinDimLevel: 5,
+        rawHoldThresholdMs: '30',
+      });
+
+      await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+
+      const activeRamp = await waitForCondition(
+        () => testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1'),
+        { description: 'raw MIDI hold ramp to start after duplicate press' },
+      );
+      expect(activeRamp).toMatchObject({ action: 'up', brightnessDelta: 60 });
+
+      await midiAdapter.handleRawMidiMessage([0x90, 64, 100]);
+      await midiAdapter.handleRawMidiMessage([0x80, 64, 0]);
+
+      expect(
+        testSupport.hueBridgeStub.getActiveRamp('hue-dimmable-1'),
+      ).toBeUndefined();
+      const deltaPutCalls = testSupport.hueBridgeStub
+        .getCallsForLight('hue-dimmable-1')
+        .filter(
+          (call) =>
+            call.method === 'PUT' &&
+            typeof call.requestBody === 'object' &&
+            call.requestBody !== null &&
+            'dimming_delta' in call.requestBody,
+        );
+      expect(deltaPutCalls).toHaveLength(2);
+      expect(deltaPutCalls[0].requestBody).toMatchObject({
+        dimming_delta: { action: 'up', brightness_delta: 60 },
+      });
+      expect(deltaPutCalls[1].requestBody).toEqual({
+        dimming_delta: { action: 'stop' },
+      });
+      expect(await testSupport.readCommandStore()).toEqual([]);
     });
   });
 });

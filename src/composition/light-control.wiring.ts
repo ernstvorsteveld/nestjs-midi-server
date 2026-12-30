@@ -11,7 +11,9 @@ import { InMemoryActiveLightRepository } from '../adapters/out/persistence/in-me
 import { InMemoryLightCatalogRepository } from '../adapters/out/persistence/in-memory-light-catalog.repository';
 import { JsonFileAdjustLightIntensityCommandRepository } from '../adapters/out/persistence/json-file-adjust-light-intensity-command.repository';
 import { JsonFileToggleLightCommandRepository } from '../adapters/out/persistence/json-file-toggle-light-command.repository';
+import { NodeHoldTimerAdapter } from '../adapters/out/system/node-hold-timer.adapter';
 import { AdjustLightIntensityCommandAsyncHandler } from '../application/light-control/adjust-light-intensity-command.async-handler';
+import { HoldToDimCoordinator } from '../application/light-control/hold-to-dim.coordinator';
 import { LoadLightControlConfigurationService } from '../application/light-control/load-light-control-configuration.service';
 import { ReceiveMidiInputService } from '../application/light-control/receive-midi-input.service';
 import { ReplayPendingAdjustLightIntensityCommandsService } from '../application/light-control/replay-pending-adjust-light-intensity-commands.service';
@@ -65,6 +67,7 @@ export interface LightControlGraph {
   readonly activeLightRepository: ActiveLightRepository;
   readonly toggleLightCommandRepository: ToggleLightCommandRepository;
   readonly adjustLightIntensityCommandRepository: AdjustLightIntensityCommandRepository;
+  readonly clearHoldTimers: () => void;
 }
 
 /**
@@ -100,6 +103,17 @@ export function createLightControlGraph(
 
   const hueBridgeAdapter = new HueBridgeHttpAdapter(
     options.hueBridgeConfig,
+    options.logger,
+  );
+
+  const holdTimerAdapter = new NodeHoldTimerAdapter();
+  const holdToDimCoordinator = new HoldToDimCoordinator(
+    lightCatalogRepository,
+    activeLightRepository,
+    hueBridgeAdapter,
+    holdTimerAdapter,
+    options.eventBus,
+    options.clock,
     options.logger,
   );
 
@@ -146,6 +160,7 @@ export function createLightControlGraph(
     activeLightRepository,
     toggleLightCommandRepository,
     adjustLightIntensityCommandRepository,
+    holdToDimCoordinator,
     options.eventBus,
     options.clock,
     options.commandIdGenerator,
@@ -202,5 +217,8 @@ export function createLightControlGraph(
     activeLightRepository,
     toggleLightCommandRepository,
     adjustLightIntensityCommandRepository,
+    clearHoldTimers: () => {
+      holdToDimCoordinator.reset();
+    },
   };
 }

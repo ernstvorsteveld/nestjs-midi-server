@@ -66,3 +66,19 @@ export interface HueClipV2UpdateLightIntensityRequest {
     readonly brightness: number;
   };
 }
+
+export interface HueClipV2StartDimmingDeltaRequest {
+  readonly dimming_delta: {
+    readonly action: 'up' | 'down';
+    readonly brightness_delta: number;
+  };
+  readonly dynamics: {
+    readonly duration: number;
+  };
+}
+
+export interface HueClipV2StopDimmingDeltaRequest {
+  readonly dimming_delta: {
+    readonly action: 'stop';
+  };
+}

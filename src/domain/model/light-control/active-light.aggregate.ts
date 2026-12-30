@@ -140,6 +140,18 @@ export class ActiveLight {
     }
   }
 
+  public recordHoldToDimTurnOn(lightId: LightId, occurredAt: Date): void {
+    const copiedOccurredAt = copyValidDate(occurredAt, 'occurredAt');
+    const key = lightId.value;
+    this._lightToggleRevisions.set(
+      key,
+      (this._lightToggleRevisions.get(key) ?? 0) + 1,
+    );
+    this._lastKnownLightStates.set(key, LightState.ON);
+    this._lightId = lightId;
+    this._selectedAt = copiedOccurredAt;
+  }
+
   public recordSynchronizedLightStates(
     observations: ReadonlyArray<MappedLightStateObservation>,
     phase: LightStateSynchronizationPhase,

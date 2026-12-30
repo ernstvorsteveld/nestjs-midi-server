@@ -17,6 +17,25 @@ export type MidiInputHandlingResult =
       readonly timestamp: Date;
     }
   | {
+      readonly outcome: 'HOLD_PRESS_STARTED';
+      readonly buttonId: ButtonId;
+      readonly lightId: LightId;
+    }
+  | {
+      readonly outcome: 'IGNORED_DUPLICATE_PRESS';
+      readonly buttonId: ButtonId;
+    }
+  | {
+      readonly outcome: 'HOLD_RAMP_STOPPED';
+      readonly buttonId: ButtonId;
+      readonly lightId: LightId;
+    }
+  | {
+      readonly outcome: 'HOLD_RAMP_STOP_FAILED';
+      readonly buttonId: ButtonId;
+      readonly lightId: LightId;
+    }
+  | {
       readonly outcome: 'IGNORED_NON_TRIGGERING';
     }
   | {

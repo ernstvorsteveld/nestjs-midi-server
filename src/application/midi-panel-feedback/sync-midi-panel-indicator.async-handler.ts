@@ -1,7 +1,8 @@
 import { NoteOnIndicatorSignal } from '../../domain/model/midi-panel-feedback/note-on-indicator-signal.vo';
 import type { PanelLedConfiguration } from '../../domain/model/midi-panel-feedback/panel-led-configuration.aggregate';
 import type { ButtonId } from '../../domain/model/shared/button-id.vo';
-import type { LightState } from '../../domain/model/shared/light-state.vo';
+import type { HoldToDimLightTurnedOnEvent } from '../../domain/model/shared/hold-to-dim-light-turned-on.event';
+import { LightState } from '../../domain/model/shared/light-state.vo';
 import type { LightToggledEvent } from '../../domain/model/shared/light-toggled.event';
 import type { MappedLightStatesSynchronizedEvent } from '../../domain/model/shared/mapped-light-states-synchronized.event';
 import type { MidiOutputPort } from '../../ports/out/midi-panel-feedback/midi-output.port';
@@ -12,8 +13,9 @@ import type { LoggerPort } from '../../ports/out/shared/logger.port';
 
 /**
  * Dedicated asynchronous event handler synchronizing physical MIDI Button Indicator Lights
- * in response to completed LightToggledEvents (idempotently by CommandId) and
- * MappedLightStatesSynchronizedEvents (full refresh every cycle), with full fault isolation.
+ * in response to completed LightToggledEvents (idempotently by CommandId),
+ * HoldToDimLightTurnedOnEvents, and MappedLightStatesSynchronizedEvents
+ * (full refresh every cycle), with full fault isolation.
  */
 export class SyncMidiPanelIndicatorAsyncHandler {
   private static readonly DEFAULT_MAX_PROCESSED_COMMAND_IDS = 10_000;
@@ -70,6 +72,40 @@ export class SyncMidiPanelIndicatorAsyncHandler {
       );
     } finally {
       this.inFlightCommandIds.delete(commandIdKey);
+    }
+  }
+
+  public async handleHoldToDimTurnedOn(
+    event: HoldToDimLightTurnedOnEvent,
+  ): Promise<void> {
+    try {
+      if (!this.midiOutputPort.hasConnectedTargetDevices()) {
+        this.logger.info(
+          `[SyncMidiPanelIndicatorAsyncHandler] Skipping Hold-to-Dim MIDI panel indicator for buttonId=${event.buttonId.value}, lightId=${event.lightId.value}: no connected Target MIDI Output Devices`,
+        );
+        return;
+      }
+
+      const configuration = await this.panelLedConfigurationRepository.get();
+      const signal = await this.prepareIndicatorSignal(
+        configuration,
+        event.buttonId,
+        LightState.ON,
+      );
+
+      if (!this.midiOutputPort.hasConnectedTargetDevices()) {
+        return;
+      }
+
+      await this.midiOutputPort.sendNoteOnIndicator(signal);
+      this.logger.info(
+        `[SyncMidiPanelIndicatorAsyncHandler] Synchronized MIDI panel indicator for Hold-to-Dim turn-on: buttonId=${signal.buttonId.value}, lightId=${event.lightId.value}, lightState=${LightState.ON.value}, velocity=${signal.velocity.value}`,
+      );
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `[SyncMidiPanelIndicatorAsyncHandler] Failed to synchronize MIDI panel indicator for Hold-to-Dim turn-on buttonId=${event.buttonId.value}, lightId=${event.lightId.value}: ${detail}`,
+      );
     }
   }
 
